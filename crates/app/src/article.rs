@@ -77,7 +77,7 @@ fn fetch(raw: &str) -> Result<(String, String)> {
             .timeout(Duration::from_secs(12))
             .connect_timeout(Duration::from_secs(5))
             .resolve_to_addrs(host, &addrs)
-            .user_agent("hnnative/0.12 (LG webOS; article reader)")
+            .user_agent("hnnative/0.13 (LG webOS; article reader)")
             .build()?;
         let res = c
             .get(url.clone())
@@ -282,9 +282,183 @@ fn parse(html: &str, url: &str, title: &str, post: bool) -> Result<Article> {
     a.minutes = words.div_ceil(220).max(1);
     Ok(a)
 }
+fn hn_id(url: &Url) -> Option<u64> {
+    if url.host_str() != Some("news.ycombinator.com") || url.path() != "/item" {
+        return None;
+    }
+    url.fragment()
+        .and_then(|v| v.parse().ok())
+        .or_else(|| url.query_pairs().find(|(k, _)| k == "id")?.1.parse().ok())
+        .filter(|id| *id > 0)
+}
+
+fn add_link(links: &mut Vec<(String, String)>, label: &str, raw: &str) {
+    let Ok(url) = checked(raw) else { return };
+    let Some(host) = url.host_str() else { return };
+    let host = host.trim_matches(['[', ']']).trim_end_matches('.');
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.parse::<IpAddr>().is_ok_and(|ip| !public(ip))
+    {
+        return;
+    }
+    if matches!(
+        url.path()
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "pdf" | "gif" | "jpg" | "jpeg" | "png" | "webp" | "mp4" | "mp3" | "zip" | "svg"
+    ) {
+        return;
+    }
+    let target = hn_id(&url)
+        .map(|id| format!("https://news.ycombinator.com/item?id={id}"))
+        .unwrap_or_else(|| url.to_string());
+    if !links.iter().any(|(_, v)| v == &target) {
+        let name = if label.is_empty() || label == raw {
+            host.to_owned()
+        } else {
+            label.to_owned()
+        };
+        links.push((name, target))
+    }
+}
+
+// Use the href, since HN often shortens the visible URL. Only scan bare
+// addresses outside anchors, so a truncated label never becomes a second link.
+pub(crate) fn comment_links(html: &str) -> Vec<(String, String)> {
+    fn visit(n: NodeRef<'_>, depth: usize, links: &mut Vec<(String, String)>) {
+        if depth > 80 || links.len() >= 100 {
+            return;
+        }
+        if n.is_text() {
+            for word in n.text().split_whitespace() {
+                let mut raw = word
+                    .trim_start_matches(['(', '[', '<', '"', '\''])
+                    .trim_end_matches(['.', ',', ';', ':', '!', '>', ']', '"', '\'']);
+                if !raw.split_once("://").is_some_and(|(scheme, _)| {
+                    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+                }) {
+                    continue;
+                }
+                let extra = raw
+                    .matches(')')
+                    .count()
+                    .saturating_sub(raw.matches('(').count());
+                let trailing = raw.len() - raw.trim_end_matches(')').len();
+                raw = &raw[..raw.len() - extra.min(trailing)];
+                add_link(links, raw, raw);
+                if links.len() >= 100 {
+                    break;
+                }
+            }
+            return;
+        }
+        let tag = n.node_name().unwrap_or_default();
+        match tag.as_ref() {
+            "script" | "style" => return,
+            "a" => {
+                if let Some(href) = n.attr("href") {
+                    let href = href.trim();
+                    if !href.is_empty() && !href.starts_with('#') {
+                        if let Ok(url) = Url::parse("https://news.ycombinator.com/")
+                            .unwrap()
+                            .join(href)
+                        {
+                            add_link(links, &clean(&n.text()), url.as_str());
+                        }
+                    }
+                    return;
+                }
+            }
+            _ => (),
+        }
+        for child in n.children_it(false) {
+            visit(child, depth + 1, links)
+        }
+    }
+    let mut links = vec![];
+    if html.contains("://") || html.contains("<a") || html.contains("<A") {
+        visit(Document::from(html).root(), 0, &mut links);
+    }
+    links
+}
+
+fn hn_page(id: u64) -> Result<Article> {
+    use crate::news;
+    let client = news::client();
+    let s = news::batch(&client, &[id])?.remove(0);
+    let mut links = vec![];
+    let mut parts = vec![];
+    let title = if s.title.is_empty() {
+        format!("Comment by {}", s.by)
+    } else {
+        parts.push((Kind::Heading, format!("Posted by {}", s.by)));
+        if !s.url.is_empty() {
+            add_link(&mut links, "Submitted article", &s.url);
+            if !links.is_empty() {
+                parts.push((
+                    Kind::Body,
+                    format!("← Links to open the article on {}", s.domain()),
+                ))
+            }
+        }
+        s.title.clone()
+    };
+    if !s.text.is_empty() {
+        parts.push((Kind::Body, news::plain(&s.text)));
+        for (name, url) in comment_links(&s.text) {
+            add_link(&mut links, &name, &url)
+        }
+    }
+    if !s.kids.is_empty() {
+        match news::discussion(&client, &s) {
+            Ok(replies) => {
+                for news::Comment(depth, name, body, urls) in replies.into_iter().take(1998) {
+                    parts.push((
+                        Kind::Heading,
+                        if depth == 0 {
+                            name.clone()
+                        } else {
+                            format!("↳ {name}")
+                        },
+                    ));
+                    parts.push((Kind::Body, body));
+                    for (label, url) in urls {
+                        if links.len() >= 100 {
+                            break;
+                        }
+                        add_link(&mut links, &format!("{name} · {label}"), &url)
+                    }
+                }
+            }
+            Err(_) => parts.push((Kind::Body, "Replies unavailable".into())),
+        }
+    }
+    let minutes = parts
+        .iter()
+        .map(|(_, text)| text.split_whitespace().count())
+        .sum::<usize>()
+        .div_ceil(220)
+        .max(1);
+    Ok(Article {
+        title,
+        url: format!("https://news.ycombinator.com/item?id={id}"),
+        parts,
+        links,
+        minutes,
+    })
+}
+
 pub fn load(url: &str, title: &str, post: Option<&str>) -> Result<Article> {
     if let Some(html) = post {
         return parse(html, url, title, true);
+    }
+    if let Some(id) = hn_id(&checked(url)?) {
+        return hn_page(id);
     }
     let (url, html) = fetch(url)?;
     parse(&html, &url, title, false)
@@ -292,6 +466,23 @@ pub fn load(url: &str, title: &str, post: Option<&str>) -> Result<Article> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn comment_targets() {
+        let links = comment_links(
+            r#"<a href="https://example.org/a?x=1&amp;y=2">https://example.org/a...</a>
+        <a href="item?id=8863">post</a> <a href="/item?id=8863#9224">reply</a>
+        https://news.ycombinator.com/item?id=9224 (https://example.org/Foo_(bar))."#,
+        );
+        assert_eq!(links.len(), 4);
+        assert_eq!(links[0].1, "https://example.org/a?x=1&y=2");
+        assert!(links[1].1.ends_with("id=8863"));
+        assert!(links[2].1.ends_with("id=9224"));
+        assert_eq!(links[3].1, "https://example.org/Foo_(bar)");
+    }
+    #[test]
+    fn ignore_unreadable_links() {
+        assert!(comment_links("<a href='javascript:x'>click</a> http://localhost/ http://127.0.0.1 https://site.org/file.PDF <a href='mailto:a@b'>hi</a>").is_empty());
+    }
     #[test]
     fn extract() {
         let html = r#"<html><body><header>Brand</header><nav>Menu</nav><main><article><h1>A story</h1><p>This is the first paragraph, and it has a link to <a href="/more">further reading</a>. It contains useful information for anyone interested in the subject.</p><aside>Promotion</aside><h2>Second part</h2><p>Here is the second paragraph, with more detail and another sentence to keep.</p><pre>let n = 2;</pre></article></main><footer>Footer</footer></body></html>"#;

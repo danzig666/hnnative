@@ -6,6 +6,10 @@ Read Hacker News on an LG webOS TV. Browse stories on the left, follow the discu
 
 **New in [0.11.1](https://github.com/danzig666/hnnative/releases/tag/v0.11.1)** — Press **0**, pick a font and press **OK**. One choice covers stories, comments and Reader Mode. Text and controls use softer greys for OLED screens.
 
+**Development build 0.13.0** — Press **Right** to enter the discussion and **Up** or **Down** to highlight a comment. A count beside the author shows how many links you can open. Press **OK** to open one link directly or choose from several with **Up**, **Down** and **OK**. **Back** returns to your place.
+
+Hacker News item links show the referenced post or comment and its replies in Reader Mode. Press **Left** there for the submitted article and other links. External pages use the same text reader. Some sites block access or require JavaScript.
+
 | Story feed | Threaded discussion |
 | --- | --- |
 | [![Top stories and automatic discussion preview](docs/screenshots/feed.png)](docs/screenshots/feed.png) | [![A highlighted reply in the discussion](docs/screenshots/thread.png)](docs/screenshots/thread.png) |
@@ -102,7 +106,8 @@ Version 0.11.1 was installed and launched on an LG C3. Other models have not bee
 | Up from the first story | Focus the feeds. Use Left / Right to choose, then OK or Down to enter |
 | 0 / Font | Preview and choose a reading font |
 | Yellow / Blue | Decrease / increase reading size. On a keyboard use − and + or F3 and F4 |
-| OK / Hold OK | Read the story / show its QR code |
+| OK | Open links in the highlighted comment, or read the story if there are none |
+| Hold OK | Show the story QR code |
 | Back | Dismiss the QR code, return to stories, or exit from the story list |
 | Green or S | Save or remove a bookmark |
 | Red or R | Refresh the active feed or discussion |

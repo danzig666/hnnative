@@ -169,7 +169,7 @@ impl Block {
         if !self.lines.is_empty() {
             return;
         }
-        let Comment(depth, name, body) = &self.comment;
+        let Comment(depth, name, body, _) = &self.comment;
         let w = 990. - (*depth).min(6) as f32 * 23.;
         self.lines.push(short(name, w, font - 2, true));
         self.lines.extend(face.wrap(body, w, font, false));
@@ -514,10 +514,10 @@ impl Reader {
             return;
         };
         if !s.text.is_empty() {
-            self.thread.blocks.push(Block::new(Comment(
+            self.thread.blocks.push(Block::new(Comment::from_html(
                 0,
                 format!("{}   •   Original post", s.by),
-                news::plain(&s.text),
+                &s.text,
             )))
         }
         self.thread.message = "Loading comments…".into();
@@ -581,7 +581,8 @@ impl Reader {
                     let start = self.thread.blocks.len();
                     self.thread.blocks.extend(v.into_iter().map(Block::new));
                     // Start on a complete reply when the introduction fits above it.
-                    if start > 0
+                    if !self.reading.active()
+                        && start > 0
                         && self.thread.first == 0
                         && self.thread.offset == 0
                         && start < self.thread.blocks.len()
@@ -1129,9 +1130,10 @@ impl Reader {
             let needs_title = self.titles.get(&s.id).is_some_and(|t| t.len() > 2);
             if needs_title != thread.has_title {
                 if needs_title {
-                    thread
-                        .blocks
-                        .insert(0, Block::new(Comment(0, s.domain(), s.title.clone())));
+                    thread.blocks.insert(
+                        0,
+                        Block::new(Comment(0, s.domain(), s.title.clone(), vec![])),
+                    );
                     if thread.blocks.len() > 1 {
                         thread.selected += 1;
                     }
@@ -1217,11 +1219,16 @@ impl Reader {
                 if j == 0 {
                     let size = (font - 5).max(19);
                     let author = current.is_some_and(|s| !s.by.is_empty() && s.by == b.comment.1);
-                    let caption = if author {
+                    let mut caption = if author {
                         format!("{l}  ·  OP")
                     } else {
                         l.to_owned()
                     };
+                    match b.comment.3.len() {
+                        0 => (),
+                        1 => caption.push_str("  ·  1 link"),
+                        count => caption.push_str(&format!("  ·  {count} links")),
+                    }
                     if n > 0 && !focused {
                         rect(x, y + 1., 1860. - x, 1., 0., [0.17, 0.2, 0.25, 1.])
                     }
@@ -1290,7 +1297,11 @@ impl Reader {
             if matches!(self.focus, Focus::Tabs(_)) {
                 "OK   Select"
             } else {
-                "OK  Read    Hold  QR"
+                match self.selected_links().len() {
+                    0 => "OK  Read    Hold  QR",
+                    1 => "OK  Link    Hold  QR",
+                    _ => "OK  Links    Hold  QR",
+                }
             },
         );
         label(1230., 1030., 26, ORANGE, true, "0   Font");
@@ -1379,6 +1390,35 @@ mod tests {
         })
     }
     #[test]
+    fn links_follow_the_highlight_and_back_keeps_position() {
+        let mut r = Reader::empty(std::env::temp_dir().join("hnnative-test-empty"));
+        r.list.push(Story::default());
+        r.thread.blocks.push(Block::new(Comment::from_html(
+            0,
+            "first".into(),
+            "No links",
+        )));
+        r.thread.blocks.push(Block::new(Comment::from_html(
+            1,
+            "reply".into(),
+            "https://example.org/1 https://example.org/2",
+        )));
+        r.thread.selected = 1;
+        assert!(r.selected_links().is_empty());
+        r.focus = Focus::Comments;
+        assert_eq!(r.selected_links().len(), 2);
+        r.open_article();
+        assert!(r.reading.active());
+        assert!(r.reading.url().is_none());
+        key(&mut r, Key::Down, 0);
+        key(&mut r, Key::Back, 0);
+        assert!(!r.reading.active());
+        assert_eq!(r.thread.selected, 1);
+        assert_eq!(r.focus, Focus::Comments);
+        r.thread.selected = 0;
+        assert!(r.selected_links().is_empty());
+    }
+    #[test]
     fn panes_and_qr() {
         let mut r = Reader::empty(std::env::temp_dir().join("hnnative-test-empty"));
         r.list.push(Story::default());
@@ -1412,7 +1452,7 @@ mod tests {
         assert!(r.story_shift.0 > 0. && r.story_shift.0 < 1.);
         let before = r.story_shift.0;
         r.thread.blocks.push(Block {
-            comment: Comment(0, "user".into(), "body".into()),
+            comment: Comment(0, "user".into(), "body".into(), vec![]),
             lines: vec![String::new(); 50],
         });
         assert!(r.glide(Pane::Comments, 0.02));
@@ -1443,7 +1483,7 @@ mod tests {
         assert_eq!(r.scroll_motion.offset, 0.);
         r.thread.blocks = (0..15)
             .map(|_| Block {
-                comment: Comment(0, "user".into(), "body".into()),
+                comment: Comment(0, "user".into(), "body".into(), vec![]),
                 lines: vec![String::new(); 2],
             })
             .collect();
@@ -1474,7 +1514,7 @@ mod tests {
         let mut t = Thread::default();
         for (depth, len) in [(0, 2), (1, 3), (2, 25), (0, 2)] {
             t.blocks.push(Block {
-                comment: Comment(depth, "user".into(), "body".into()),
+                comment: Comment(depth, "user".into(), "body".into(), vec![]),
                 lines: vec![String::new(); len],
             });
         }
@@ -1507,9 +1547,12 @@ mod tests {
         assert_eq!(r.visible(), 24);
         r.list = vec![Story::default(); 16];
         for depth in [0, 1, 2, 0, 1, 0] {
-            r.thread
-                .blocks
-                .push(Block::new(Comment(depth, "user".into(), "reply".into())))
+            r.thread.blocks.push(Block::new(Comment(
+                depth,
+                "user".into(),
+                "reply".into(),
+                vec![],
+            )))
         }
         key(&mut r, Key::Right, 0);
         key(&mut r, Key::Right, 0);

@@ -297,6 +297,7 @@ pub(super) struct Reading {
     stack: Vec<PageView>,
     cache: VecDeque<PageView>,
     links: Option<usize>,
+    comment_links: Vec<(String, String)>,
 }
 impl Reading {
     pub(super) fn set_face(&mut self, face: Face) {
@@ -324,7 +325,17 @@ impl Reading {
     }
 
     pub(super) fn active(&self) -> bool {
-        !self.stack.is_empty()
+        !self.stack.is_empty() || self.links.is_some()
+    }
+    fn link_list(&self) -> &[(String, String)] {
+        self.stack
+            .last()
+            .and_then(|p| p.article.as_ref())
+            .map_or(&self.comment_links, |a| &a.links)
+    }
+    fn dismiss_links(&mut self) {
+        self.links = None;
+        self.comment_links.clear();
     }
     pub(super) fn url(&self) -> Option<&str> {
         self.stack.last().map(PageView::url)
@@ -336,17 +347,17 @@ impl Reading {
         let p = self
             .cache
             .iter()
-            .position(|p| p.source == url)
+            .position(|p| p.source == url && p.post == post)
             .and_then(|i| self.cache.remove(i))
             .unwrap_or_else(|| PageView::start(self.face, url, title, post));
         if self.stack.len() >= 5 {
             self.stack.remove(1);
         }
         self.stack.push(p);
-        self.links = None;
+        self.dismiss_links();
     }
     fn pop(&mut self) {
-        self.links = None;
+        self.dismiss_links();
         if let Some(p) = self.stack.pop() {
             if p.article.is_some() {
                 self.cache.push_front(p);
@@ -360,12 +371,20 @@ impl Reading {
         }
     }
     pub(super) fn draw(&mut self, font: i32, motion: f32) {
-        let Some(p) = self.stack.last_mut() else {
-            return;
-        };
         if let Some(i) = self.links {
-            let links = &p.article.as_ref().unwrap().links;
-            label(34., 17., 36, TEXT_GREY, true, "Links in this story");
+            let links = self.link_list();
+            label(
+                34.,
+                17.,
+                36,
+                TEXT_GREY,
+                true,
+                if self.stack.is_empty() {
+                    "Links in this comment"
+                } else {
+                    "Links in this story"
+                },
+            );
             let top = i.saturating_sub(8);
             for (j, (title, url)) in links.iter().enumerate().skip(top).take(9) {
                 let y = 82. + (j - top) as f32 * 102.;
@@ -394,13 +413,30 @@ impl Reading {
                     "OK  Read link       Back  Return"
                 },
             );
-        } else {
+        } else if let Some(p) = self.stack.last_mut() {
             p.draw(font, motion)
         }
     }
 }
 impl Reader {
+    pub(super) fn selected_links(&self) -> &[(String, String)] {
+        if self.focus == Focus::Comments {
+            if let Some(block) = self.thread.blocks.get(self.thread.selected) {
+                return &block.comment.3;
+            }
+        }
+        &[]
+    }
     pub(super) fn open_article(&mut self) {
+        match self.selected_links() {
+            [] => (),
+            [(_, url)] => return self.reading.push(url.clone(), String::new(), None),
+            links => {
+                self.reading.comment_links = links.to_vec();
+                self.reading.links = Some(0);
+                return;
+            }
+        }
         if let Some(s) = self.list.get(self.row) {
             self.reading.push(
                 s.link(),
@@ -454,11 +490,10 @@ impl Reader {
             }
             _ => return,
         }
-        let p = self.reading.stack.last_mut().unwrap();
         if let Some(i) = self.reading.links {
-            let links = &p.article.as_ref().unwrap().links;
+            let links = self.reading.link_list();
             match key {
-                Key::Back | Key::Right => self.reading.links = None,
+                Key::Back | Key::Right => self.reading.dismiss_links(),
                 Key::Up => self.reading.links = Some(i.saturating_sub(1)),
                 Key::Down => self.reading.links = Some((i + 1).min(links.len().saturating_sub(1))),
                 Key::Ok => {
@@ -466,13 +501,16 @@ impl Reader {
                         let url = url.clone();
                         self.reading.push(url, String::new(), None)
                     } else {
-                        self.reading.links = None
+                        self.reading.dismiss_links()
                     }
                 }
                 _ => (),
             }
             return;
         }
+        let Some(p) = self.reading.stack.last_mut() else {
+            return;
+        };
         match key {
             Key::Back => self.reading.pop(),
             Key::Right => {

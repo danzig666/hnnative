@@ -64,13 +64,23 @@ struct Node {
     text: Option<String>,
     children: Vec<Node>,
 }
-pub struct Comment(pub usize, pub String, pub String);
+pub struct Comment(pub usize, pub String, pub String, pub Vec<(String, String)>);
+impl Comment {
+    pub fn from_html(depth: usize, name: String, html: &str) -> Self {
+        Self(
+            depth,
+            name,
+            plain(html),
+            crate::article::comment_links(html),
+        )
+    }
+}
 fn flatten(node: Node, depth: usize, out: &mut Vec<Comment>) {
     if let Some(body) = node.text.filter(|t| !t.is_empty()) {
-        out.push(Comment(
+        out.push(Comment::from_html(
             depth,
             node.author.unwrap_or_else(|| "[deleted]".into()),
-            plain(&body),
+            &body,
         ));
     }
     for child in node.children {
@@ -79,7 +89,7 @@ fn flatten(node: Node, depth: usize, out: &mut Vec<Comment>) {
 }
 pub fn client() -> Client {
     Client::builder()
-        .user_agent("hnnative/0.12 (webOS)")
+        .user_agent("hnnative/0.13 (webOS)")
         .timeout(Duration::from_secs(12))
         .build()
         .unwrap()
@@ -134,11 +144,11 @@ pub fn discussion(c: &Client, s: &Story) -> Result<Vec<Comment>> {
     let fresh = item(c, s.id)?;
     for group in fresh.kids.chunks(6).take(4) {
         for r in batch(c, group)? {
-            out.push(Comment(0, r.by, plain(&r.text)))
+            out.push(Comment::from_html(0, r.by, &r.text))
         }
     }
     if !out.is_empty() {
-        out.insert(0,Comment(0,"Live preview".into(),"Showing up to 24 top-level replies from Hacker News. Refresh later for the full thread.".into()))
+        out.insert(0,Comment(0,"Live preview".into(),"Showing up to 24 top-level replies from Hacker News. Refresh later for the full thread.".into(), vec![]))
     }
     Ok(out)
 }
