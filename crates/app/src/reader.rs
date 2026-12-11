@@ -15,6 +15,12 @@ use std::{
     sync::mpsc::{channel, Receiver},
     time::{SystemTime, UNIX_EPOCH},
 };
+#[path = "discover.rs"]
+mod discover;
+#[path = "library.rs"]
+mod library;
+#[path = "tools.rs"]
+mod tools;
 type Ink = [f32; 4];
 const TEXT_GREY: Ink = [0.71, 0.71, 0.70, 1.];
 const DIM: Ink = [0.54, 0.58, 0.63, 1.];
@@ -22,7 +28,7 @@ const ORANGE: Ink = [1., 0.49, 0.19, 1.];
 const PANEL: Ink = [0.092, 0.111, 0.146, 1.];
 const DARK: Ink = [0.05, 0.06, 0.08, 1.];
 fn rect(x: f32, y: f32, w: f32, h: f32, r: f32, c: Ink) {
-    gfx::draw_rrect(x, y, w, h, r, r, c.as_ptr())
+    gfx::draw_rrect(x, y, w, h, r, r, library::tint(c).as_ptr())
 }
 #[path = "fonts.rs"]
 mod fonts;
@@ -44,7 +50,7 @@ impl Face {
             x,
             y,
             size,
-            c.as_ptr(),
+            library::tint(c).as_ptr(),
             0,
             text::family_style(self.0, b, s),
             gfx::Zoom::NONE,
@@ -106,6 +112,8 @@ fn age(t: u64) -> String {
         format!("{m}m")
     } else if m < 1440 {
         format!("{}h", m / 60)
+    } else if m >= 525600 {
+        format!("{}y", m / 525600)
     } else {
         format!("{}d", m / 1440)
     }
@@ -155,8 +163,10 @@ fn receive<T>(job: &mut Job<T>) -> Option<anyhow::Result<T>> {
 // Keep the original text so changing size never requires another download.
 // Wrap only the visible portion of large threads as the reader moves.
 struct Block {
+    hidden: Vec<Block>,
+    fresh: bool,
     comment: Comment,
-    highlights: Vec<(usize, std::ops::Range<usize>)>,
+    highlights: Vec<(usize, std::ops::Range<usize>, usize)>,
     lines: Vec<String>,
 }
 // Wrap preserves bytes within each line, dropping spaces only at word breaks.
@@ -164,7 +174,7 @@ fn line_links(
     lines: &[String],
     body: &str,
     spans: &[std::ops::Range<usize>],
-) -> Vec<(usize, std::ops::Range<usize>)> {
+) -> Vec<(usize, std::ops::Range<usize>, usize)> {
     let mut result = vec![];
     let mut start = 0;
     for (row, line) in lines.iter().enumerate() {
@@ -172,11 +182,12 @@ fn line_links(
             start += 1
         }
         let end = start + line.len();
-        for r in spans.iter().take_while(|r| r.start < end) {
+        for (i, r) in spans.iter().take_while(|r| r.start < end).enumerate() {
             if r.end > start {
                 result.push((
                     row + 1,
                     r.start.saturating_sub(start)..r.end.min(end) - start,
+                    i,
                 ))
             }
         }
@@ -189,6 +200,8 @@ impl Block {
         Self {
             comment,
             highlights: vec![],
+            hidden: vec![],
+            fresh: false,
             lines: vec![],
         }
     }
@@ -209,7 +222,7 @@ impl Block {
         const LINK: Ink = [0.42, 0.74, 0.91, 1.];
         let line = &self.lines[row];
         let mut pos = 0;
-        for (_, span) in self.highlights.iter().filter(|(i, _)| *i == row) {
+        for (_, span, _) in self.highlights.iter().filter(|(i, _, _)| *i == row) {
             if pos < span.start {
                 face.label(
                     x + face.width(&line[..pos], font, false),
@@ -242,6 +255,7 @@ impl Block {
 }
 #[derive(Default)]
 struct Thread {
+    newest: u64,
     face: Face,
     shift: Offset,
     has_title: bool,
@@ -381,7 +395,7 @@ impl Thread {
         self.shift.0 = 0.;
         let prev = self.blocks.get(self.first).map_or(0, |b| b.lines.len());
         for b in &mut self.blocks {
-            b.lines.clear()
+            b.clear_layout()
         }
         if prev > 0 {
             let b = &mut self.blocks[self.first];
@@ -423,6 +437,11 @@ impl KeyMotion {
 }
 
 pub struct Reader {
+    library: library::Library,
+    clock: library::Clock,
+    tools: tools::Tools,
+    filters_pending: bool,
+    hits: Vec<(f32, f32, f32, usize, usize)>,
     styles: [Style; 3],
     picker: Option<Style>,
     font_error: bool,
@@ -464,7 +483,14 @@ impl Reader {
         let styles = Style::load(&dir);
         let mut reading = reading::Reading::default();
         reading.set_face(styles[Pane::Article as usize].face);
+        let library = library::Library::load(&dir);
+        reading.restore(&library);
         Self {
+            library,
+            clock: Default::default(),
+            tools: Default::default(),
+            filters_pending: false,
+            hits: vec![],
             styles,
             picker: None,
             font_error: false,
@@ -545,7 +571,14 @@ impl Reader {
             ..Thread::default()
         };
         self.status.clear();
-        if tab == 6 {
+        if tab == 7 {
+            self.ids = self.library.visits.iter().map(|v| v.id).collect();
+            if self.ids.is_empty() {
+                self.status = "Open a story to start your history.".into()
+            } else {
+                self.more()
+            }
+        } else if tab == 6 {
             self.list = self.saved.clone();
             if self.list.is_empty() {
                 self.status = "Press green to save a story.".into()
@@ -608,11 +641,21 @@ impl Reader {
                     let first = self.list.is_empty();
                     self.ids = ids;
                     self.next = end;
-                    self.list.extend(rows);
+                    if self.tab < 6 {
+                        self.list
+                            .extend(rows.into_iter().filter(|s| !self.library.hidden(s)))
+                    } else {
+                        self.list.extend(rows)
+                    }
                     self.status.clear();
                     // Prime a second batch so a full-speed glide can start immediately.
-                    if self.list.len() <= self.row_count() + 2 && self.next < self.ids.len() {
+                    if (self.list.len() <= self.row_count() + 2 || self.row + 4 >= self.list.len())
+                        && self.next < self.ids.len()
+                    {
                         self.more()
+                    }
+                    if self.list.is_empty() && self.next >= self.ids.len() {
+                        self.status = "No stories match your filters".into()
                     }
                     if first {
                         self.preview()
@@ -663,12 +706,17 @@ impl Reader {
                             self.thread.selected = start;
                         }
                     }
+                    self.restore_thread();
                 }
                 Err(e) => {
                     crate::log(&e.to_string());
                     self.thread.message = "Comments unavailable. Red retries.".into()
                 }
             }
+        }
+        changed |= self.tick_tools();
+        if changed {
+            self.remember()
         }
         changed
     }
@@ -734,7 +782,12 @@ impl Reader {
         }
     }
     pub fn edge_target(&self, x: f32) -> Option<Pane> {
-        if self.picker.is_some() || self.qr.is_some() || self.reading.press.is_some() {
+        if self.tools.active()
+            || self.clock.auto
+            || self.picker.is_some()
+            || self.qr.is_some()
+            || self.reading.press.is_some()
+        {
             return None;
         }
         if self.reading.active() {
@@ -883,6 +936,42 @@ impl Reader {
         }
     }
     pub fn input(&mut self, k: InputKind<u32>) -> bool {
+        if !matches!(
+            k,
+            InputKind::PointerHidden | InputKind::Key { edge: Edge::Up, .. }
+        ) {
+            self.clock.last = std::time::Instant::now();
+            if self.clock.auto
+                && !matches!(
+                    k,
+                    InputKind::Pointer { .. }
+                        | InputKind::Key { sym: 51, .. }
+                        | InputKind::Key { wcode: 51, .. }
+                )
+            {
+                self.clock.auto = false
+            }
+        }
+        if let InputKind::Key {
+            edge: Edge::Down,
+            sym: 50,
+            ..
+        }
+        | InputKind::Key {
+            edge: Edge::Down,
+            wcode: 50,
+            ..
+        } = k
+        {
+            self.scroll_motion = Default::default()
+        }
+        self.remember();
+        let keep = self.tools_input(&k) || self.core_input(k);
+        self.after_input();
+        self.remember();
+        keep
+    }
+    fn core_input(&mut self, k: InputKind<u32>) -> bool {
         match k {
             InputKind::Key {
                 key: Key::Up | Key::Down,
@@ -971,7 +1060,7 @@ impl Reader {
                 Key::Down => self.step(1, true),
                 Key::Left | Key::Right => match self.focus {
                     Focus::Tabs(i) => {
-                        self.focus = Focus::Tabs((i + if key == Key::Left { 6 } else { 1 }) % 7)
+                        self.focus = Focus::Tabs((i + if key == Key::Left { 7 } else { 1 }) % 8)
                     }
                     Focus::Stories if key == Key::Left => self.focus = Focus::Tabs(self.tab),
                     Focus::Comments if key == Key::Right => self.thread.jump(true),
@@ -1016,8 +1105,8 @@ impl Reader {
                         1051..=1260 => self.show_qr(),
                         _ => (),
                     }
-                } else if y < 70. && (437.0..1900.0).contains(&x) {
-                    self.select(((x - 437.) / 209.) as usize)
+                } else if y < 70. && (437.0..1901.0).contains(&x) {
+                    self.select(((x - 437.) / 183.) as usize)
                 } else if x < DIVIDE && y < STORIES_Y {
                     self.focus = Focus::Tabs(self.tab)
                 } else if x < DIVIDE && (STORIES_Y..STORIES_Y + STORIES_H).contains(&y) {
@@ -1026,6 +1115,21 @@ impl Reader {
                 } else if x >= DIVIDE && !self.list.is_empty() {
                     self.focus = Focus::Comments;
                     self.point_comment(y);
+                    if let Some(&(_, _, _, block, index)) =
+                        self.hits.iter().find(|&&(left, right, top, _, _)| {
+                            x >= left && x <= right && y >= top && y < top + self.line_height()
+                        })
+                    {
+                        if let Some((_, url)) = self
+                            .thread
+                            .blocks
+                            .get(block)
+                            .and_then(|b| b.comment.3.targets.get(index))
+                        {
+                            self.thread.selected = block;
+                            self.reading.push(url.clone(), String::new(), None)
+                        }
+                    }
                 }
             }
             InputKind::Pointer { x, y, .. } if self.focus == Focus::Comments && x >= DIVIDE => {
@@ -1043,6 +1147,28 @@ impl Reader {
         true
     }
     pub fn draw(&mut self) {
+        self.hits.clear();
+        if self.tools.active() {
+            self.tools.draw()
+        } else {
+            self.draw_content();
+            if self.clock.hidden
+                && self.picker.is_none()
+                && self.qr.is_none()
+                && (!self.reading.active() || self.reading.can_glide())
+            {
+                rect(0., 1016., 1920., 64., 0., library::background());
+            }
+            if self.clock.auto && !self.clock.hidden {
+                rect(1410., 1016., 510., 64., 0., library::background());
+                label(1640., 1032., 23, DIM, false, "3   Pause scrolling")
+            }
+        }
+        if self.clock.dim {
+            rect(0., 0., 1920., 1080., 0., [0., 0., 0., 0.67])
+        }
+    }
+    fn draw_content(&mut self) {
         if let Some(face) = self.picker {
             self.draw_fonts(face);
             return;
@@ -1056,13 +1182,14 @@ impl Reader {
         rect(16., 10., 54., 54., 12., ORANGE);
         label(29., 13., 37, DARK, true, "H");
         label(84., 12., 38, TEXT_GREY, true, "hnnative");
+        label(295., 22., 26, ORANGE, true, "1   Tools");
         for (i, name) in FEEDS.iter().enumerate() {
-            let x = 437. + 209. * i as f32;
+            let x = 437. + 183. * i as f32;
             let active = self.tab == i;
             let focus = self.focus == Focus::Tabs(i);
             if focus || active {
                 rect(
-                    x + 21.5,
+                    x + 8.5,
                     10.,
                     166.,
                     54.,
@@ -1071,7 +1198,7 @@ impl Reader {
                 )
             }
             label(
-                x + 104.5 - width(name, 29, true) / 2.,
+                x + 91.5 - width(name, 29, true) / 2.,
                 19.,
                 29,
                 if active || focus { DARK } else { DIM },
@@ -1149,9 +1276,18 @@ impl Reader {
             let start = y + (h - dy * title.len().min(2) as f32 - meta as f32 - 10.) / 2.;
             for (j, line) in title.iter().take(2).enumerate() {
                 let l = line;
-                stories
-                    .face
-                    .label(37., start + j as f32 * dy, font, TEXT_GREY, true, &l)
+                stories.face.label(
+                    37.,
+                    start + j as f32 * dy,
+                    font,
+                    if !selected && self.library.visit(s.id).is_some() {
+                        DIM
+                    } else {
+                        TEXT_GREY
+                    },
+                    true,
+                    &l,
+                )
             }
             let saved = self.saved.iter().any(|v| v.id == s.id);
             let info = format!(
@@ -1294,6 +1430,12 @@ impl Reader {
                         1 => caption.push_str("  ·  1 link"),
                         count => caption.push_str(&format!("  ·  {count} links")),
                     }
+                    if b.fresh {
+                        caption.push_str("  ·  NEW")
+                    }
+                    if !b.hidden.is_empty() {
+                        caption.push_str(&format!("  ·  {} hidden", b.hidden_count()))
+                    }
                     if n > 0 && !focused {
                         rect(x, y + 1., 1860. - x, 1., 0., [0.17, 0.2, 0.25, 1.])
                     }
@@ -1307,9 +1449,20 @@ impl Reader {
                             ORANGE
                         },
                         true,
-                        &caption,
+                        &short(&caption, 1860. - x, size, true),
                     );
                 } else {
+                    for &(row, ref span, k) in &b.highlights {
+                        if row == j {
+                            self.hits.push((
+                                x + thread.face.width(&l[..span.start], font, false),
+                                x + thread.face.width(&l[..span.end], font, false),
+                                y,
+                                i,
+                                b.comment.3.indices[k],
+                            ));
+                        }
+                    }
                     b.draw_line(thread.face, j, x, y, font)
                 }
                 n += 1;
@@ -1376,7 +1529,7 @@ impl Reader {
             match self.focus {
                 Focus::Tabs(_) => "Left / Right   Choose feed",
                 Focus::Stories => "←  Feeds     CH  Page     →  Comments",
-                Focus::Comments => "←  Stories     CH  Threads     →  Next",
+                Focus::Comments => "←  Stories    2  Fold    CH  Threads",
             }
         };
         label(1898. - width(hint, 25, false), 1030., 25, DIM, false, hint);
@@ -1461,11 +1614,11 @@ mod tests {
         let lines = ["a café", "link", "long z"].map(String::from);
         assert_eq!(
             line_links(&lines, body, &spans),
-            vec![(1, 2..7), (2, 0..4), (3, 0..4)]
+            vec![(1, 2..7, 0), (2, 0..4, 0), (3, 0..4, 0)]
         );
         assert_eq!(
             line_links(&[body.to_owned()], body, &spans),
-            vec![(1, 2..16)]
+            vec![(1, 2..16, 0)]
         );
     }
     #[test]
@@ -1516,7 +1669,7 @@ mod tests {
         key(&mut r, Key::Up, 0);
         assert_eq!(r.focus, Focus::Tabs(0));
         key(&mut r, Key::Left, 0);
-        assert_eq!(r.focus, Focus::Tabs(6));
+        assert_eq!(r.focus, Focus::Tabs(7));
         key(&mut r, Key::Back, 0);
         assert_eq!(r.focus, Focus::Stories)
     }
@@ -1533,6 +1686,8 @@ mod tests {
         r.thread.blocks.push(Block {
             comment: Comment(0, "user".into(), "body".into(), Default::default()),
             highlights: vec![],
+            hidden: vec![],
+            fresh: false,
             lines: vec![String::new(); 50],
         });
         assert!(r.glide(Pane::Comments, 0.02));
@@ -1565,6 +1720,8 @@ mod tests {
             .map(|_| Block {
                 comment: Comment(0, "user".into(), "body".into(), Default::default()),
                 highlights: vec![],
+                hidden: vec![],
+                fresh: false,
                 lines: vec![String::new(); 2],
             })
             .collect();
@@ -1597,6 +1754,8 @@ mod tests {
             t.blocks.push(Block {
                 comment: Comment(depth, "user".into(), "body".into(), Default::default()),
                 highlights: vec![],
+                hidden: vec![],
+                fresh: false,
                 lines: vec![String::new(); len],
             });
         }

@@ -3,7 +3,11 @@ use crate::article::{self, Article, Kind};
 use std::collections::VecDeque;
 use std::time::Instant;
 
+#[path = "photos.rs"]
+mod photos;
 struct PageView {
+    photos: photos::Photos,
+    anchor: Option<(usize, usize)>,
     face: Face,
     source: String,
     title: String,
@@ -28,6 +32,8 @@ fn domain(url: &str) -> String {
 impl PageView {
     fn start(face: Face, url: String, title: String, post: Option<String>) -> Self {
         let mut p = Self {
+            photos: Default::default(),
+            anchor: None,
             face,
             source: url,
             title,
@@ -46,6 +52,9 @@ impl PageView {
     fn reload(&mut self) {
         let (u, t, post) = (self.source.clone(), self.title.clone(), self.post.clone());
         let (tx, rx) = channel();
+        let enabled = self.photos.enabled;
+        self.photos = Default::default();
+        self.photos.enabled = enabled;
         self.article = None;
         self.lines.clear();
         self.block = 0;
@@ -92,6 +101,15 @@ impl PageView {
             };
             let mut add = |line: String| self.lines.push((self.block, kind, line));
             match kind {
+                Kind::Image => {
+                    if !self.photos.enabled {
+                        self.block += 1;
+                        continue;
+                    }
+                    for _ in 0..6 {
+                        add(String::new())
+                    }
+                }
                 Kind::Code => {
                     for raw in body.lines() {
                         let indent = " ".repeat((raw.len() - raw.trim_start().len()).min(18));
@@ -150,6 +168,17 @@ impl PageView {
                 self.offset = self.lines.len()
             }
         }
+        if let Some((b, l)) = self.anchor.take_if(|_| self.article.is_some()) {
+            let count = self.article.as_ref().unwrap().parts.len();
+            if b <= count {
+                while self.block <= b {
+                    self.fill(self.lines.len() + 1)
+                }
+                let start = self.lines.partition_point(|v| v.0 < b);
+                let end = self.lines.partition_point(|v| v.0 <= b);
+                self.offset = (start + l.min(100000)).min(end.saturating_sub(1))
+            }
+        }
         self.fill(self.offset + rows + 1);
         self.offset = self.offset.min(self.lines.len().saturating_sub(rows));
     }
@@ -193,6 +222,11 @@ impl PageView {
             );
             return;
         };
+        if self.photos.full.is_some() {
+            self.photos.zoomed();
+            return;
+        }
+        self.photos.visible.clear();
         let total = a.parts.len() + 1;
         let end = self.offset + rows >= self.lines.len() && self.block >= total;
         let pct = if end {
@@ -232,6 +266,14 @@ impl PageView {
         {
             let y = 63. + i as f32 * lh - shift;
             let size = type_size(font, *k, *b);
+            if *k == Kind::Image {
+                if !self.photos.visible.iter().any(|e| e.0 == *b) {
+                    let first = self.lines.partition_point(|l| l.0 < *b);
+                    let y = 63. + (first as f32 - top) * lh;
+                    self.photos.render(*b, &a.parts[*b - 1].1, y, 6. * lh)
+                }
+                continue;
+            }
             let (x, color) = match k {
                 Kind::Quote => {
                     if !s.is_empty() {
@@ -241,7 +283,8 @@ impl PageView {
                 }
                 Kind::Code if !s.is_empty() => {
                     rect(32., y, 1856., lh, 0., PANEL);
-                    (54., [0.62, 0.87, 0.81, 1.])
+                    photos::syntax(self.face, 54., y, size, s);
+                    continue;
                 }
                 Kind::Heading if *b != 0 => (34., ORANGE),
                 _ => (34., TEXT_GREY),
@@ -269,6 +312,7 @@ impl PageView {
             true,
             &format!("0   Font    {}%", (font * 100 + 14) / 29),
         );
+        label(692., 1031., 24, ORANGE, true, "1   Tools");
         label(1190., 1031., 24, TEXT_GREY, true, "OK  QR");
         label(1440., 1031., 24, [1., 0.82, 0.23, 1.], true, "A−");
         label(1540., 1031., 24, [0.31, 0.62, 1., 1.], true, "A+");
@@ -295,20 +339,81 @@ pub(super) struct Reading {
     face: Face,
     pub(super) press: Option<Instant>,
     stack: Vec<PageView>,
-    cache: VecDeque<PageView>,
+    pub(super) marks: VecDeque<(String, usize, usize)>,
+    images: bool,
     links: Option<usize>,
     comment_links: Vec<(String, String)>,
 }
 impl Reading {
+    pub(super) fn restore(&mut self, l: &library::Library) {
+        self.marks = l.pages.clone();
+        self.images = l.images
+    }
+    pub(super) fn depth(&self) -> usize {
+        self.stack.len()
+    }
+    pub(super) fn images(&mut self, on: bool) {
+        self.images = on;
+        for p in &mut self.stack {
+            p.photos = Default::default();
+            p.photos.enabled = on;
+            p.size = 0
+        }
+    }
+    pub(super) fn zoom_input(&mut self, k: &InputKind<u32>) -> bool {
+        if self.links.is_some() {
+            return false;
+        }
+        let Some(p) = self.stack.last_mut() else {
+            return false;
+        };
+        if p.photos.full.is_some() {
+            if matches!(
+                k,
+                InputKind::Click { .. }
+                    | InputKind::Key {
+                        edge: Edge::Down,
+                        ..
+                    }
+            ) {
+                p.photos.full = None
+            }
+            return true;
+        }
+        if let InputKind::Click { y, .. } = *k {
+            if (63.0..1016.).contains(&y) {
+                return p.photos.enlarge(Some(y));
+            }
+        }
+        false
+    }
+    pub(super) fn zoom(&mut self) {
+        if let Some(p) = self.stack.last_mut() {
+            p.photos.enlarge(None);
+        }
+    }
+    pub(super) fn position(&self) -> Option<(&str, usize, usize)> {
+        let p = self.stack.last()?;
+        let b = p.lines.get(p.offset)?.0;
+        Some((
+            &p.source,
+            b,
+            p.offset - p.lines.partition_point(|v| v.0 < b),
+        ))
+    }
     pub(super) fn set_face(&mut self, face: Face) {
         self.face = face;
-        for p in self.stack.iter_mut().chain(self.cache.iter_mut()) {
+        for p in self.stack.iter_mut() {
             p.face = face;
             p.size = 0;
         }
     }
     pub(super) fn can_glide(&self) -> bool {
-        self.links.is_none() && self.stack.last().is_some_and(|p| p.article.is_some())
+        self.links.is_none()
+            && self
+                .stack
+                .last()
+                .is_some_and(|p| p.article.is_some() && p.photos.full.is_none())
     }
     pub(super) fn glide(&mut self, delta: f32, font: i32) -> bool {
         let Some(p) = self.stack.last_mut() else {
@@ -341,15 +446,20 @@ impl Reading {
         self.stack.last().map(PageView::url)
     }
     pub(super) fn poll(&mut self) -> bool {
-        self.stack.last_mut().is_some_and(PageView::poll)
+        self.stack
+            .last_mut()
+            .is_some_and(|p| p.poll() | p.photos.poll())
     }
-    fn push(&mut self, url: String, title: String, post: Option<String>) {
-        let p = self
-            .cache
-            .iter()
-            .position(|p| p.source == url && p.post == post)
-            .and_then(|i| self.cache.remove(i))
-            .unwrap_or_else(|| PageView::start(self.face, url, title, post));
+    pub(super) fn push(&mut self, url: String, title: String, post: Option<String>) {
+        let anchor = self.marks.iter().find(|m| m.0 == url).map(|m| (m.1, m.2));
+        let mut p = PageView::start(self.face, url, title, post);
+        p.anchor = anchor;
+        p.photos.enabled = self.images;
+        // Keep only the foreground page's textures on the TV.
+        if let Some(prev) = self.stack.last_mut() {
+            prev.photos = Default::default();
+            prev.photos.enabled = self.images;
+        }
         if self.stack.len() >= 5 {
             self.stack.remove(1);
         }
@@ -358,12 +468,7 @@ impl Reading {
     }
     fn pop(&mut self) {
         self.dismiss_links();
-        if let Some(p) = self.stack.pop() {
-            if p.article.is_some() {
-                self.cache.push_front(p);
-                self.cache.truncate(3)
-            }
-        }
+        self.stack.pop();
     }
     fn close(&mut self) {
         while self.active() {

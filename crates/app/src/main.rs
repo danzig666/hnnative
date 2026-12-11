@@ -339,6 +339,7 @@ fn main() {
                             log("lifecycle: background");
                         }
                         pointer_at = None;
+                        app.suspend();
                         foreground = false;
                         FOREGROUND.store(false, std::sync::atomic::Ordering::Relaxed);
                         wl::release();
@@ -433,8 +434,9 @@ fn main() {
                 plx_ui::card_motion::begin_frame(now);
                 plx_gfx::gfx::straighten::frame_begin();
                 let (x, y, w, h) = plx_base::surface::viewport();
-                sdl::glViewport(x, y, w, h);
-                plx_gfx::gfx::frame_clear(0.055, 0.065, 0.085);
+                let (dx, dy, bg) = app.screen();
+                sdl::glViewport(x + dx, y + dy, w, h);
+                plx_gfx::gfx::frame_clear(bg[0], bg[1], bg[2]);
                 app.draw();
                 #[cfg(any(windows, feature = "sim"))]
                 if let Some(r) = remote.as_mut() {
@@ -454,6 +456,8 @@ fn main() {
                 sdl::SDL_Delay(plx_machine::idle::IDLE_POLL_MS);
             }
         }
+        app.suspend();
+        drop(app);
         log("hnnative: exit");
         sdl::SDL_Quit();
     }

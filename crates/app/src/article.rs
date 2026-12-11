@@ -1,4 +1,4 @@
-//! Fetch only a user-selected document. Never request embedded media or scripts.
+//! Fetch only a user-selected document. Images require an explicit preference.
 use anyhow::{anyhow, ensure, Result};
 use dom_query::{Document, NodeRef};
 use dom_smoothie::{Config, Readability};
@@ -17,6 +17,7 @@ pub enum Kind {
     Quote,
     Code,
     Bullet,
+    Image,
 }
 pub struct Article {
     pub title: String,
@@ -59,7 +60,7 @@ fn checked(raw: &str) -> Result<Url> {
     );
     Ok(u)
 }
-fn fetch(raw: &str) -> Result<(String, String)> {
+fn download(raw: &str, image: bool) -> Result<(String, String, Vec<u8>)> {
     let mut url = checked(raw)?;
     for _ in 0..5 {
         let name = url.host_str().ok_or_else(|| anyhow!("no host"))?;
@@ -77,11 +78,18 @@ fn fetch(raw: &str) -> Result<(String, String)> {
             .timeout(Duration::from_secs(12))
             .connect_timeout(Duration::from_secs(5))
             .resolve_to_addrs(host, &addrs)
-            .user_agent("hnnative/0.13 (LG webOS; article reader)")
+            .user_agent("hnnative/0.14 (LG webOS; article reader)")
             .build()?;
         let res = c
             .get(url.clone())
-            .header("Accept", "text/html, application/xhtml+xml, text/plain")
+            .header(
+                "Accept",
+                if image {
+                    "image/png, image/jpeg"
+                } else {
+                    "text/html, application/xhtml+xml, text/plain"
+                },
+            )
             .send()?
             .error_for_status()?;
         if res.status().is_redirection() {
@@ -106,7 +114,11 @@ fn fetch(raw: &str) -> Result<(String, String)> {
             .to_ascii_lowercase();
         let mime = ty.split(';').next().unwrap_or("").trim();
         ensure!(
-            matches!(mime, "text/html" | "application/xhtml+xml" | "text/plain"),
+            if image {
+                matches!(mime, "image/png" | "image/jpeg")
+            } else {
+                matches!(mime, "text/html" | "application/xhtml+xml" | "text/plain")
+            },
             "unsupported document"
         );
         ensure!(
@@ -116,26 +128,48 @@ fn fetch(raw: &str) -> Result<(String, String)> {
         let mut bytes = Vec::new();
         res.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
         ensure!(bytes.len() <= LIMIT, "large document");
-        let charset = ty
-            .split_once("charset=")
-            .and_then(|(_, v)| {
-                encoding_rs::Encoding::for_label(
-                    v.split(';').next()?.trim().trim_matches('"').as_bytes(),
-                )
-            })
-            .unwrap_or(encoding_rs::UTF_8);
-        let text = charset.decode(&bytes).0;
-        let body = if mime == "text/plain" {
-            format!(
-                "<article><pre>{}</pre></article>",
-                html_escape::encode_text(&text)
-            )
-        } else {
-            text.into_owned()
-        };
-        return Ok((url.to_string(), body));
+        return Ok((url.to_string(), ty, bytes));
     }
     Err(anyhow!("too many redirects"))
+}
+pub fn photo(raw: &str) -> Result<image::RgbaImage> {
+    let (_, _, bytes) = download(raw, true)?;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4800);
+    limits.max_image_height = Some(4800);
+    limits.max_alloc = Some(48 * 1024 * 1024);
+    decoder.limits(limits);
+    let pic = decoder.decode()?;
+    ensure!(pic.width() >= 48 && pic.height() >= 48, "tiny image");
+    Ok(if pic.width() > 1920 || pic.height() > 1080 {
+        pic.thumbnail(1920, 1080)
+    } else {
+        pic
+    }
+    .to_rgba8())
+}
+fn fetch(raw: &str) -> Result<(String, String)> {
+    let (url, ty, bytes) = download(raw, false)?;
+    let mime = ty.split(';').next().unwrap_or("").trim();
+    let charset = ty
+        .split_once("charset=")
+        .and_then(|(_, v)| {
+            encoding_rs::Encoding::for_label(
+                v.split(';').next()?.trim().trim_matches('"').as_bytes(),
+            )
+        })
+        .unwrap_or(encoding_rs::UTF_8);
+    let text = charset.decode(&bytes).0;
+    let body = if mime == "text/plain" {
+        format!(
+            "<article><pre>{}</pre></article>",
+            html_escape::encode_text(&text)
+        )
+    } else {
+        text.into_owned()
+    };
+    Ok((url, body))
 }
 fn clean(t: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -160,8 +194,21 @@ fn walk(n: NodeRef<'_>, a: &mut Article, buf: &mut String, k: Kind, depth: usize
     let name: &str = tag.as_ref();
     let kind = match name {
         "nav" | "header" | "footer" | "aside" | "script" | "style" | "form" | "button"
-        | "noscript" | "iframe" | "svg" | "figure" | "picture" | "img" | "video" | "audio"
-        | "template" => return,
+        | "noscript" | "iframe" | "svg" | "video" | "audio" | "template" => return,
+        "img" => {
+            if let Some(src) = n.attr("data-src").or_else(|| n.attr("src")) {
+                if let Ok(url) = Url::parse(&a.url).and_then(|u| u.join(&src)) {
+                    if checked(url.as_str()).is_ok()
+                        && url.scheme() == "https"
+                        && a.parts.iter().filter(|(k, _)| *k == Kind::Image).count() < 32
+                    {
+                        flush(a, buf, k);
+                        a.parts.push((Kind::Image, url.to_string()))
+                    }
+                }
+            }
+            return;
+        }
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Kind::Heading,
         "li" => Kind::Bullet,
         "blockquote" => Kind::Quote,
@@ -215,7 +262,33 @@ fn parse(html: &str, url: &str, title: &str, post: bool) -> Result<Article> {
         "complex document"
     );
     doc.select("nav,aside,footer,body > header,form,dialog,script,style,noscript,iframe,button,svg,template,[hidden],[aria-hidden=true],[role=navigation],[role=banner],[role=contentinfo],.sidebar,.menu,.newsletter,.advertisement,.cookie-banner,.social-share,.related-posts,.comments,#comments").remove();
-    let (doc, headline) = if post {
+    let host = Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    if host.ends_with(".wikipedia.org") {
+        doc.select(".hatnote,.infobox,.metadata,.reference,.mw-editsection,.sistersitebox")
+            .remove();
+    }
+    if host == "arxiv.org" {
+        doc.select("#abs .descriptor,#abs .mobile-submission-download,#abs .mobile-submission-download-links").remove();
+    }
+    let selector=match host.as_str(){
+ "github.com"=>"#readme article,article.markdown-body,.readme article",
+ "arxiv.org"|"www.arxiv.org"=>"#abs,article.ltx_document",
+ h if h.ends_with(".wikipedia.org")=>"main #mw-content-text,body.mw-parser-output,.mw-parser-output",
+ _=>"article .post-content, article .entry-content, .markdown-body, .post-content, .entry-content, article .prose"
+ };
+    doc.select(".mw-editsection,.navbox,.reflist,.mw-references-wrap,.ambox,.shortdescription,.printfooter,.toc,.ltx_page_footer,.ltx_page_header,.submission-history,.full-text,.extra-services,.highlight .lineno,.post-share,.post-footer").remove();
+    let section = doc.select(selector).first();
+    let (doc, headline) = if !post && section.text().len() > 140 {
+        let name = if title.is_empty() {
+            clean(&doc.select("title").text())
+        } else {
+            title.to_owned()
+        };
+        (Document::from(section.html().as_ref() as &str), name)
+    } else if post {
         (doc, title.to_string())
     } else {
         let mut reader = Readability::with_document(
@@ -255,7 +328,7 @@ fn parse(html: &str, url: &str, title: &str, post: bool) -> Result<Article> {
     let chars = a
         .parts
         .iter()
-        .filter(|(k, _)| *k != Kind::Heading)
+        .filter(|(k, _)| !matches!(k, Kind::Heading | Kind::Image))
         .map(|(_, s)| s.chars().count())
         .sum::<usize>();
     ensure!(chars > 0 && (post || chars >= 140), "no article");
@@ -292,10 +365,10 @@ fn hn_id(url: &Url) -> Option<u64> {
         .filter(|id| *id > 0)
 }
 
-fn add_link(links: &mut Vec<(String, String)>, label: &str, raw: &str) -> bool {
-    let Ok(url) = checked(raw) else { return false };
+fn add_link(links: &mut Vec<(String, String)>, label: &str, raw: &str) -> Option<usize> {
+    let Ok(url) = checked(raw) else { return None };
     let Some(host) = url.host_str() else {
-        return false;
+        return None;
     };
     let host = host.trim_matches(['[', ']']).trim_end_matches('.');
     if host == "localhost"
@@ -303,23 +376,30 @@ fn add_link(links: &mut Vec<(String, String)>, label: &str, raw: &str) -> bool {
         || host.ends_with(".local")
         || host.parse::<IpAddr>().is_ok_and(|ip| !public(ip))
     {
-        return false;
+        return None;
     }
-    if matches!(
-        url.path()
-            .rsplit('.')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str(),
-        "pdf" | "gif" | "jpg" | "jpeg" | "png" | "webp" | "mp4" | "mp3" | "zip" | "svg"
-    ) {
-        return false;
+    if !(url.host_str() == Some("arxiv.org") && url.path().starts_with("/pdf/"))
+        && matches!(
+            url.path()
+                .rsplit('.')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str(),
+            "pdf" | "gif" | "jpg" | "jpeg" | "png" | "webp" | "mp4" | "mp3" | "zip" | "svg"
+        )
+    {
+        return None;
     }
     let target = hn_id(&url)
         .map(|id| format!("https://news.ycombinator.com/item?id={id}"))
         .unwrap_or_else(|| url.to_string());
-    if !links.iter().any(|(_, v)| v == &target) {
+    if let Some(i) = links.iter().position(|(_, v)| v == &target) {
+        return Some(i);
+    } else {
+        if links.len() >= 100 {
+            return None;
+        }
         let name = if label.is_empty() || label == raw {
             host.to_owned()
         } else {
@@ -327,7 +407,7 @@ fn add_link(links: &mut Vec<(String, String)>, label: &str, raw: &str) -> bool {
         };
         links.push((name, target))
     }
-    true
+    Some(links.len() - 1)
 }
 
 // Use the href, since HN often shortens the visible URL. Only scan bare
@@ -364,7 +444,8 @@ pub(crate) fn comment_text(html: &str) -> (String, crate::news::CommentLinks) {
                     .saturating_sub(raw.matches('(').count());
                 let trailing = raw.len() - raw.trim_end_matches(')').len();
                 raw = &raw[..raw.len() - extra.min(trailing)];
-                if links.targets.len() < 100 && add_link(&mut links.targets, raw, raw) {
+                if let Some(i) = add_link(&mut links.targets, raw, raw).filter(|i| *i < 100) {
+                    links.indices.push(i);
                     let offset = start + word.find(raw).unwrap();
                     links.spans.push(offset..offset + raw.len());
                 }
@@ -384,10 +465,10 @@ pub(crate) fn comment_text(html: &str) -> (String, crate::news::CommentLinks) {
                             .unwrap()
                             .join(href)
                         {
-                            if !label.is_empty()
-                                && links.targets.len() < 100
-                                && add_link(&mut links.targets, &label, url.as_str())
+                            if let Some(i) = add_link(&mut links.targets, &label, url.as_str())
+                                .filter(|i| *i < 100 && !label.is_empty())
                             {
+                                links.indices.push(i);
                                 links.spans.push(start..body.len());
                             }
                         }
@@ -488,7 +569,12 @@ pub fn load(url: &str, title: &str, post: Option<&str>) -> Result<Article> {
     if let Some(id) = hn_id(&checked(url)?) {
         return hn_page(id);
     }
-    let (url, html) = fetch(url)?;
+    let mut target = checked(url)?;
+    if target.host_str() == Some("arxiv.org") && target.path().starts_with("/pdf/") {
+        let path = target.path().replace("/pdf/", "/abs/");
+        target.set_path(path.trim_end_matches(".pdf"))
+    }
+    let (url, html) = fetch(target.as_str())?;
     parse(&html, &url, title, false)
 }
 #[cfg(test)]
@@ -524,6 +610,23 @@ mod tests {
     #[test]
     fn ignore_unreadable_links() {
         assert!(comment_links("<a href='javascript:x'>click</a> http://localhost/ http://127.0.0.1 https://site.org/file.PDF <a href='mailto:a@b'>hi</a>").is_empty());
+    }
+    #[test]
+    fn extraction_keeps_code_and_only_https_photos_in_reading_order() {
+        let a=parse("<p>opening</p><pre>let n = 2;</pre><img src='/sample.jpg'><img src='http://example.org/a.png'><p>end</p>","https://example.org/story","sample",true).unwrap();
+        assert_eq!(a.parts[1].0, Kind::Code);
+        assert_eq!(
+            a.parts[2],
+            (Kind::Image, "https://example.org/sample.jpg".into())
+        );
+        assert_eq!(a.parts[3].1, "end");
+    }
+    #[test]
+    fn technical_blog_uses_the_article_body() {
+        let html=format!("<html><title>A guide</title><body>Unrelated promotion<article><div class='post-content'><p>{}</p></div></article></body></html>","main text ".repeat(24));
+        let a = parse(&html, "https://example.org/guide", "", false).unwrap();
+        assert_eq!(a.title, "A guide");
+        assert!(!a.parts.iter().any(|(_, s)| s.contains("promotion")));
     }
     #[test]
     fn extract() {

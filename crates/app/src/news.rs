@@ -3,7 +3,9 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 const API: &str = "https://hacker-news.firebaseio.com/v0";
-pub const FEEDS: [&str; 7] = ["Top", "New", "Best", "Ask", "Show", "Jobs", "Saved"];
+pub const FEEDS: [&str; 8] = [
+    "Top", "New", "Best", "Ask", "Show", "Jobs", "Saved", "History",
+];
 #[derive(Clone, Debug, Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct Story {
@@ -66,6 +68,8 @@ struct Node {
 }
 #[derive(Default)]
 pub struct CommentLinks {
+    pub id: u64,
+    pub indices: Vec<usize>,
     pub targets: Vec<(String, String)>,
     pub spans: Vec<std::ops::Range<usize>>,
 }
@@ -83,6 +87,7 @@ fn flatten(node: Node, depth: usize, out: &mut Vec<Comment>) {
             node.author.unwrap_or_else(|| "[deleted]".into()),
             &body,
         ));
+        out.last_mut().unwrap().3.id = node.id;
     }
     for child in node.children {
         flatten(child, depth + 1, out)
@@ -90,7 +95,7 @@ fn flatten(node: Node, depth: usize, out: &mut Vec<Comment>) {
 }
 pub fn client() -> Client {
     Client::builder()
-        .user_agent("hnnative/0.13 (webOS)")
+        .user_agent("hnnative/0.14 (webOS)")
         .timeout(Duration::from_secs(12))
         .build()
         .unwrap()
@@ -145,7 +150,8 @@ pub fn discussion(c: &Client, s: &Story) -> Result<Vec<Comment>> {
     let fresh = item(c, s.id)?;
     for group in fresh.kids.chunks(6).take(4) {
         for r in batch(c, group)? {
-            out.push(Comment::from_html(0, r.by, &r.text))
+            out.push(Comment::from_html(0, r.by, &r.text));
+            out.last_mut().unwrap().3.id = r.id;
         }
     }
     if !out.is_empty() {

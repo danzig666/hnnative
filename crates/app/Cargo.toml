@@ -13,7 +13,7 @@ path = "src/main.rs"
 default = []
 # Desktop simulator (Windows): turns on plx-native's `hostsim` behaviour in the vendored crates
 # (desktop GL shader preamble + VAO, steerable paths, no webOS bus). Never set for the TV build.
-sim = ["plx_base/hostsim", "plx_machine/hostsim", "plx_gfx/hostsim", "plx_platform/hostsim", "dep:image"]
+sim = ["plx_base/hostsim", "plx_machine/hostsim", "plx_gfx/hostsim", "plx_platform/hostsim"]
 
 [dependencies]
 libc.workspace = true
@@ -34,8 +34,8 @@ dom_smoothie = "0.18.2"
 dom_query = "0.28"
 encoding_rs = "0.8"
 
-# Simulator only: PNG screenshots (same crate/version the vendored gfx layer decodes with).
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+# Reader photos and simulator screenshots.
+image = { version = "0.25", default-features = false, features = ["png","jpeg"] }
 
 [build-dependencies]
 cc = "1"

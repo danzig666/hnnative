@@ -8,6 +8,31 @@ Read Hacker News on an LG webOS TV. Browse stories on the left, follow the discu
 
 Hacker News item links show the referenced post or comment and its replies in Reader Mode. Press **Left** there for the submitted article and other links. External pages use the same text reader. Some sites block access or require JavaScript.
 
+## Development build 0.14.0
+
+Press **1** or click **Tools**. The download above still points to the latest public release. These features are on main.
+
+| Shortcut | What it does |
+| --- | --- |
+| **1** | Open Tools from the feed, a discussion or Reader Mode |
+| **2** | Collapse the highlighted comment’s replies or expand them again. The author line shows the hidden count |
+| **3** | Start or pause hands-free scrolling. Choose one of five speeds in Tools |
+| **4** | Enlarge a visible image. Click an image to pick it directly. Back closes it |
+
+**Continue reading.** Open History for up to 200 recently visited stories. Read titles dim when you move away. Returning to a discussion restores the highlighted reply and scroll position when the reply is still present. NEW marks comments with newer IDs than the last loaded discussion you visited. Press Red in the discussion to check for replies. Click blue links directly with the Magic Remote.
+
+**Find something to read.** Search story titles and text or search comments. Choose letters with the arrows and OK, click the on-screen keys or type on a USB keyboard. Green submits and Red deletes a character. Time machine covers yesterday in UTC, the past seven or thirty days, and individual years. Related discussions looks for the same URL. Profile shows the selected author’s biography, karma, submissions and comments. Search results open in Reader Mode. Back returns to the list.
+
+**Customize the feed.** Add a keyword or domain under Keyword filters. Matching titles and hosts disappear from the six live feeds. Select a filter to remove it. Saved and History remain accessible.
+
+**Read comfortably.** Cycle through Charcoal, AMOLED black, Warm sepia and Low-light amber. The toolbar hides after six idle seconds. OLED protection shifts the screen a few pixels each minute and dims it after three idle minutes. Auto-scroll keeps the text visible. You can turn off both display features independently.
+
+**Reader Mode.** Try Wikipedia from Tools for an English-language lookup. Back takes you through the results to the original page. The reader recognizes GitHub READMEs, Wikipedia articles, arXiv abstracts and common technical blog layouts. It colors common code keywords, comments, strings and numbers. Inline images are off by default. Enabling them requests visible HTTPS JPEG and PNG images from their hosts, up to 2 MiB each, subject to decode limits.
+
+| Tools | Search results |
+| --- | --- |
+| [![Discussion tools](docs/screenshots/tools.png)](docs/screenshots/tools.png) | [![Story search](docs/screenshots/search.png)](docs/screenshots/search.png) |
+
 | Story feed | Threaded discussion |
 | --- | --- |
 | [![Top stories and automatic discussion preview](docs/screenshots/feed.png)](docs/screenshots/feed.png) | [![A highlighted reply in the discussion](docs/screenshots/thread.png)](docs/screenshots/thread.png) |
@@ -73,7 +98,7 @@ Press **OK** on a story to read it full screen. [dom_smoothie](https://github.co
 | Red | Retry or refresh the article |
 | Back | Close the links list, return from a link, or leave Reader Mode |
 
-The reader estimates reading time and progress. It remembers the last three closed articles and their positions in memory until you quit. Opening an external article contacts its publisher directly. The reader does not load embedded images, execute scripts or send login cookies. Extraction is best effort. PDFs, paywalls, pages that depend on JavaScript, and documents over 2 MiB may need the QR fallback.
+The reader estimates reading time and progress. It saves positions for up to 200 URLs. Reopening a closed page fetches it again. Opening an external article contacts its publisher directly. The reader skips scripts and login cookies. Images require opt-in. Extraction is best effort. PDFs, paywalls, pages that depend on JavaScript, and documents over 2 MiB may need the QR fallback.
 
 ## Install with Homebrew Channel
 
@@ -92,7 +117,7 @@ Keep this repository URL for future releases. Each release includes a package ma
 
 For manual installation, download the ARM IPK from the [latest release](https://github.com/danzig666/hnnative/releases/latest) and install it with your webOS package installer.
 
-Version 0.13.1 was installed and launched on an LG C3. Other models have not been verified.
+Version 0.14.0 was installed and launched on an LG C3. Other models have not been verified.
 
 ## Controls
 
@@ -112,11 +137,11 @@ Version 0.13.1 was installed and launched on an LG C3. Other models have not bee
 
 **Magic Remote edge scrolling** — Rest the pointer near the top or bottom of the screen over the pane you want to scroll. Scrolling starts within 26 pixels of the edge. Move into the outermost four pixels for full speed (14 stories or 24 lines per second). Move back toward the center to stop. This also works in full-screen Reader Mode. Press Right to focus the discussion. An orange outline marks the current comment. Up and Down move between comments, scrolling through long ones in overlapping steps. In Reader Mode they move three lines at a time. Repeated presses adjust the destination as you scroll. The wheel still moves in steps.
 
-At 100% text size the reader fits eight stories and up to 24 lines of discussion. Comments load automatically after you pause on a title. Return to one of the last four loaded discussions in the same feed to resume reading where you left off. Refreshing the feed or changing feeds clears those positions. A star marks bookmarks, and OP identifies replies from the person who submitted the story. The orange indicator marks the active pane. A long headline appears in full above the discussion. You can also click a tab, a story, the discussion or the footer controls with the Magic Remote.
+At 100% text size the reader fits eight stories and up to 24 lines of discussion. Comments load automatically after you pause on a title. The most recent discussions stay in memory while you browse a feed. Reading positions survive feed changes and restarts. A star marks bookmarks, and OP identifies replies from the person who submitted the story. The orange indicator marks the active pane. A long headline appears in full above the discussion. You can also click a tab, a story, the discussion or the footer controls with the Magic Remote.
 
 Choose from seven text sizes (76% to 166%). Your preferences are stored locally alongside your bookmarks. QR codes always start hidden.
 
-Bookmarks are local story snapshots in saved.json. The TV uses a writable app data directory when available and temporary storage otherwise. On Windows the default is %LOCALAPPDATA%\hnnative.
+Bookmarks are local story snapshots in saved.json. The library.json file stores recent story and comment IDs, page URLs, reading positions, filters and display preferences locally. It contains no article bodies. Search terms go to Algolia or English Wikipedia when submitted. The TV uses a writable app data directory when available and temporary storage otherwise. On Windows the default is %LOCALAPPDATA%\hnnative.
 
 ## GitHub Actions
 
@@ -143,6 +168,6 @@ The live test needs internet access. Omit `-- --include-ignored` for offline tes
 
 The shell, simulator, packaging, vendored plx-native renderer and fonts derive from [rdtnative](https://github.com/danzig666/rdtnative/tree/f7d909134be8100a7ab7b49dac81e35185dcbc2f). See LICENSE, vendor/plx/VENDORED.md and the font notices in crates/app/pkg. Licensed under GPL-3.0-or-later.
 
-[Harmonic](https://github.com/SimonHalvdansson/Harmonic-HN) informed the API design. The [Hacker News API](https://github.com/HackerNews/API) supplies ordered IDs and story data in batches of eight. Algolia supplies discussion trees. When no tree is available the app checks Firebase for up to 24 top-level replies. Counts can differ while indexing catches up.
+[Harmonic](https://github.com/SimonHalvdansson/Harmonic-HN) informed the API design. The [Hacker News API](https://github.com/HackerNews/API) supplies ordered IDs and story data in batches of eight. Algolia supplies discussion trees and up to 100 matches per Hacker News search. When no tree is available the app checks Firebase for up to 24 top-level replies. Counts can differ while indexing catches up.
 
-The client logic is in crates/app/src/news.rs, reader.rs, article.rs, reading.rs and fonts.rs. This independent project is unaffiliated with Hacker News, Y Combinator or LG.
+The client logic is in [crates/app/src](crates/app/src). This independent project is unaffiliated with Hacker News, Y Combinator or LG.
