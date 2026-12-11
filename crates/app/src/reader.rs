@@ -44,7 +44,7 @@ fn wrap(s: &str, w: f32, size: i32, b: bool) -> Vec<String> {
         if !line.is_empty() {
             line.push(' ')
         }
-        if word.len() > 30 && width(word, size, b) > w {
+        if width(word, size, b) > w {
             for c in word.chars() {
                 if width(&format!("{line}{c}"), size, b) > w {
                     lines.push(std::mem::take(&mut line))
@@ -89,12 +89,132 @@ fn age(t: u64) -> String {
         format!("{}d", m / 1440)
     }
 }
-enum Response {
-    Page(Vec<u64>, Vec<Story>, usize),
-    Thread(Vec<Comment>),
+const SIZES: [i32; 7] = [22, 25, 29, 33, 37, 42, 48];
+const DEFAULT: usize = 2;
+fn read_size(file: &std::path::Path) -> usize {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&v| v < SIZES.len())
+        .unwrap_or(DEFAULT)
 }
-type Reply = anyhow::Result<Response>;
-struct Line(usize, bool, String);
+fn atomic_write(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = file.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(tmp, file)
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Focus {
+    Tabs(usize),
+    Stories,
+    Comments,
+}
+type Page = (Vec<u64>, Vec<Story>, usize);
+type Job<T> = Option<Receiver<anyhow::Result<T>>>;
+fn request<T: Send + 'static>(
+    c: &reqwest::blocking::Client,
+    job: impl FnOnce(&reqwest::blocking::Client) -> anyhow::Result<T> + Send + 'static,
+) -> Job<T> {
+    let (tx, rx) = channel();
+    let client = c.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(job(&client));
+    });
+    Some(rx)
+}
+fn receive<T>(job: &mut Job<T>) -> Option<anyhow::Result<T>> {
+    let r = match job.as_ref()?.try_recv() {
+        Ok(r) => r,
+        Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+        Err(_) => Err(anyhow::anyhow!("worker stopped")),
+    };
+    *job = None;
+    Some(r)
+}
+// Keep the original text so changing size never requires another download.
+// Wrap only the visible portion of large threads as the reader moves.
+struct Block {
+    comment: Comment,
+    lines: Vec<String>,
+}
+impl Block {
+    fn new(comment: Comment) -> Self {
+        Self {
+            comment,
+            lines: vec![],
+        }
+    }
+    fn layout(&mut self, font: i32) {
+        if !self.lines.is_empty() {
+            return;
+        }
+        let Comment(depth, name, body) = &self.comment;
+        let w = 902. - (*depth).min(6) as f32 * 23.;
+        self.lines.push(short(name, w, font - 2, true));
+        self.lines.extend(wrap(body, w, font, false));
+        self.lines.push(String::new());
+    }
+}
+#[derive(Default)]
+struct Thread {
+    has_title: bool,
+    blocks: Vec<Block>,
+    first: usize,
+    offset: usize,
+    message: String,
+    due: Option<std::time::Instant>,
+    job: Job<Vec<Comment>>,
+}
+impl Thread {
+    fn prepare(&mut self, font: i32, rows: usize) -> usize {
+        let mut available = 0;
+        for b in self.blocks.iter_mut().skip(self.first) {
+            b.layout(font);
+            available += b.lines.len();
+            if available >= rows + self.offset {
+                break;
+            }
+        }
+        available.saturating_sub(self.offset)
+    }
+    fn scroll(&mut self, dir: isize, font: i32, rows: usize) {
+        if self.blocks.is_empty() {
+            return;
+        }
+        if dir > 0 {
+            let available = self.prepare(font, rows + 3);
+            for _ in 0..available.saturating_sub(rows).min(3) {
+                self.offset += 1;
+                if self.offset == self.blocks[self.first].lines.len() {
+                    self.first += 1;
+                    self.offset = 0
+                }
+            }
+        } else {
+            for _ in 0..3 {
+                if self.offset > 0 {
+                    self.offset -= 1
+                } else if self.first > 0 {
+                    self.first -= 1;
+                    let b = &mut self.blocks[self.first];
+                    b.layout(font);
+                    self.offset = b.lines.len() - 1
+                }
+            }
+        }
+    }
+    fn resize(&mut self, font: i32) {
+        let prev = self.blocks.get(self.first).map_or(0, |b| b.lines.len());
+        for b in &mut self.blocks {
+            b.lines.clear()
+        }
+        if prev > 0 {
+            let b = &mut self.blocks[self.first];
+            b.layout(font);
+            self.offset = self.offset * b.lines.len() / prev;
+        }
+    }
+}
 pub struct Reader {
     client: reqwest::blocking::Client,
     file: PathBuf,
@@ -105,21 +225,27 @@ pub struct Reader {
     list: Vec<Story>,
     row: usize,
     top: usize,
-    thread: bool,
-    lines: Vec<Line>,
-    scroll: usize,
-    pending: Option<Receiver<Reply>>,
+    focus: Focus,
+    thread: Thread,
+    page: Job<Page>,
     status: String,
-    qr: Option<(u64, QrCode)>,
+    qr: Option<QrCode>,
+    size: usize,
+    warning: String,
 }
 impl Reader {
     pub fn new(dir: PathBuf) -> Self {
+        let mut r = Self::empty(dir);
+        r.select(0);
+        r
+    }
+    fn empty(dir: PathBuf) -> Self {
         let file = dir.join("saved.json");
         let saved = std::fs::read(&file)
             .ok()
             .and_then(|v| serde_json::from_slice(&v).ok())
             .unwrap_or_default();
-        let mut r = Self {
+        Self {
             client: news::client(),
             file,
             saved,
@@ -129,39 +255,68 @@ impl Reader {
             list: vec![],
             row: 0,
             top: 0,
-            thread: false,
-            lines: vec![],
-            scroll: 0,
-            pending: None,
+            focus: Focus::Stories,
+            thread: Thread::default(),
+            page: None,
             status: String::new(),
             qr: None,
-        };
-        r.select(0);
-        r
+            size: read_size(&dir.join("font-size")),
+            warning: String::new(),
+        }
     }
-    fn request(&mut self, job: impl FnOnce(&reqwest::blocking::Client) -> Reply + Send + 'static) {
-        let (tx, rx) = channel();
-        self.pending = Some(rx);
-        self.status = "Loading…".into();
-        let c = self.client.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(job(&c));
-        });
+    fn font(&self) -> i32 {
+        SIZES[self.size]
+    }
+    fn row_count(&self) -> usize {
+        (730. / (self.font() as f32 * 3.75 + 22.)).floor() as usize
+    }
+    fn line_height(&self) -> f32 {
+        (self.font() as f32 * 1.35).ceil()
+    }
+    fn visible(&self) -> usize {
+        (670. / self.line_height()).floor() as usize
+    }
+    fn align(&mut self) {
+        self.top = self
+            .top
+            .min(self.row)
+            .max((self.row + 1).saturating_sub(self.row_count()))
+            .min(self.list.len().saturating_sub(self.row_count()));
+    }
+    fn resize(&mut self, delta: isize) {
+        self.size = self.size.saturating_add_signed(delta).min(SIZES.len() - 1);
+        self.align();
+        self.thread.resize(self.font());
+        self.warning.clear();
+        if atomic_write(
+            &self.file.with_file_name("font-size"),
+            self.size.to_string().as_bytes(),
+        )
+        .is_err()
+        {
+            self.warning = "Could not save text size".into()
+        } else if crate::DATA_TEMPORARY.load(std::sync::atomic::Ordering::Relaxed) {
+            self.warning = "Temporary storage only".into()
+        }
     }
     fn select(&mut self, tab: usize) {
         self.tab = tab;
         self.row = 0;
         self.top = 0;
-        self.thread = false;
+        self.focus = Focus::Stories;
+        self.qr = None;
         self.list.clear();
         self.ids.clear();
         self.next = 0;
-        self.pending = None;
+        self.page = None;
+        self.thread = Thread::default();
         self.status.clear();
         if tab == 6 {
             self.list = self.saved.clone();
             if self.list.is_empty() {
-                self.status = "Save a story with the green button.".into()
+                self.status = "Press green to save a story.".into()
+            } else {
+                self.preview()
             }
         } else {
             self.more()
@@ -169,7 +324,8 @@ impl Reader {
     }
     fn more(&mut self) {
         let (tab, start, ids) = (self.tab, self.next, self.ids.clone());
-        self.request(move |c| {
+        self.status = "Loading stories…".into();
+        self.page = request(&self.client, move |c| {
             let ids = if ids.is_empty() {
                 news::feed(c, tab)?
             } else {
@@ -177,67 +333,73 @@ impl Reader {
             };
             let end = (start + 8).min(ids.len());
             let rows = news::batch(c, &ids[start..end])?;
-            Ok(Response::Page(ids, rows, end))
+            Ok((ids, rows, end))
         })
     }
-    fn add(&mut self, Comment(d, name, body): Comment) {
-        let depth = d.min(6);
-        self.lines.push(Line(depth, true, name));
-        for line in wrap(&body, 1020. - depth as f32 * 26., 29, false) {
-            self.lines.push(Line(depth, false, line))
-        }
-        self.lines.push(Line(depth, false, String::new()))
-    }
-    fn open(&mut self) {
-        let Some(s) = self.list.get(self.row).cloned() else {
-            if self.pending.is_none() {
-                self.select(self.tab)
-            }
+    fn preview(&mut self) {
+        self.thread = Thread::default();
+        let Some(s) = self.list.get(self.row) else {
             return;
         };
-        self.thread = true;
-        self.lines.clear();
-        self.scroll = 0;
         if !s.text.is_empty() {
-            self.add(Comment(
+            self.thread.blocks.push(Block::new(Comment(
                 0,
                 format!("{}   •   Original post", s.by),
                 news::plain(&s.text),
-            ))
+            )))
         }
-        self.request(move |c| news::discussion(c, &s).map(Response::Thread))
+        self.thread.message = "Loading comments…".into();
+        self.thread.due = Some(std::time::Instant::now() + std::time::Duration::from_millis(280));
     }
     pub fn poll(&mut self) -> bool {
-        let Some(rx) = &self.pending else {
-            return false;
-        };
-        let result = match rx.try_recv() {
-            Ok(r) => r,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-            Err(_) => Err(anyhow::anyhow!("worker stopped")),
-        };
-        self.pending = None;
-        self.status.clear();
-        match result {
-            Ok(Response::Page(ids, rows, end)) => {
-                self.ids = ids;
-                self.next = end;
-                self.list.extend(rows)
-            }
-            Ok(Response::Thread(v)) => {
-                if v.is_empty() {
-                    self.status = "No comments yet".into()
+        let mut changed = false;
+        if let Some(result) = receive(&mut self.page) {
+            changed = true;
+            match result {
+                Ok((ids, rows, end)) => {
+                    let first = self.list.is_empty();
+                    self.ids = ids;
+                    self.next = end;
+                    self.list.extend(rows);
+                    self.status.clear();
+                    if first {
+                        self.preview()
+                    }
                 }
-                for c in v {
-                    self.add(c)
+                Err(e) => {
+                    crate::log(&e.to_string());
+                    self.status = "Stories unavailable. Red retries.".into()
                 }
-            }
-            Err(e) => {
-                crate::log(&e.to_string());
-                self.status = "Could not load. Press red to retry.".into()
             }
         }
-        true
+        if self
+            .thread
+            .due
+            .is_some_and(|t| t <= std::time::Instant::now())
+        {
+            self.thread.due = None;
+            if let Some(s) = self.list.get(self.row).cloned() {
+                self.thread.job = request(&self.client, move |c| news::discussion(c, &s))
+            }
+        }
+        if let Some(result) = receive(&mut self.thread.job) {
+            changed = true;
+            match result {
+                Ok(v) => {
+                    self.thread.message = if v.is_empty() {
+                        "No comments yet".into()
+                    } else {
+                        String::new()
+                    };
+                    self.thread.blocks.extend(v.into_iter().map(Block::new))
+                }
+                Err(e) => {
+                    crate::log(&e.to_string());
+                    self.thread.message = "Comments unavailable. Red retries.".into()
+                }
+            }
+        }
+        changed
     }
     fn save(&mut self) {
         let Some(s) = self.list.get(self.row).cloned() else {
@@ -249,12 +411,8 @@ impl Reader {
         } else {
             saved.insert(0, s)
         }
-        let tmp = self.file.with_extension("tmp");
-        if std::fs::write(&tmp, serde_json::to_vec(&saved).unwrap())
-            .and_then(|_| std::fs::rename(tmp, &self.file))
-            .is_err()
-        {
-            self.status = "Could not save on this device".into();
+        if atomic_write(&self.file, &serde_json::to_vec(&saved).unwrap()).is_err() {
+            self.warning = "Could not save bookmark".into();
             return;
         }
         self.saved = saved;
@@ -262,34 +420,70 @@ impl Reader {
             self.select(6)
         }
     }
-    fn step(&mut self, dir: isize) {
-        if self.thread {
-            self.scroll = self
-                .scroll
-                .saturating_add_signed(dir * 3)
-                .min(self.lines.len().saturating_sub(18));
+    fn choose(&mut self, i: usize) {
+        if i >= self.list.len() {
             return;
         }
-        self.row = self
-            .row
-            .saturating_add_signed(dir)
-            .min(self.list.len().saturating_sub(1));
-        self.top = self.top.min(self.row).max(self.row.saturating_sub(5));
-        if self.row + 4 >= self.list.len() && self.next < self.ids.len() && self.pending.is_none() {
+        if i != self.row {
+            self.row = i;
+            self.align();
+            self.preview()
+        }
+        if self.row + 4 >= self.list.len() && self.next < self.ids.len() && self.page.is_none() {
             self.more()
         }
     }
-    fn back(&mut self) -> bool {
-        if !self.thread {
-            return false;
+    fn step(&mut self, dir: isize) {
+        match self.focus {
+            Focus::Tabs(i) => {
+                if dir > 0 {
+                    if i == self.tab {
+                        self.focus = Focus::Stories
+                    } else {
+                        self.select(i)
+                    }
+                }
+            }
+            Focus::Stories if dir < 0 && self.row == 0 => self.focus = Focus::Tabs(self.tab),
+            Focus::Stories => self.choose(
+                self.row
+                    .saturating_add_signed(dir)
+                    .min(self.list.len().saturating_sub(1)),
+            ),
+            Focus::Comments => self.thread.scroll(dir, self.font(), self.visible()),
         }
-        self.thread = false;
-        self.pending = None;
-        self.status.clear();
-        self.step(0);
-        true
+    }
+    fn show_qr(&mut self) {
+        if let Some(s) = self.list.get(self.row) {
+            self.qr = QrCode::new(s.link()).ok();
+            if self.qr.is_none() {
+                self.warning = "Link too long for QR".into()
+            }
+        }
+    }
+    fn refresh(&mut self) {
+        if self.focus == Focus::Comments || self.thread.message.starts_with("Comments unavailable")
+        {
+            self.preview()
+        } else {
+            self.select(self.tab)
+        }
     }
     pub fn input(&mut self, k: InputKind<u32>) -> bool {
+        if self.qr.is_some() {
+            if matches!(
+                k,
+                InputKind::Click { .. }
+                    | InputKind::Key {
+                        edge: Edge::Down,
+                        key: Key::Ok | Key::Back | Key::Left | Key::Right,
+                        ..
+                    }
+            ) {
+                self.qr = None
+            }
+            return true;
+        }
         match k {
             InputKind::Key {
                 edge: Edge::Repeat,
@@ -305,59 +499,70 @@ impl Reader {
             } => match key {
                 Key::Up => self.step(-1),
                 Key::Down => self.step(1),
-                Key::Left if self.thread => return self.back(),
-                Key::Left => self.select((self.tab + 6) % 7),
-                Key::Right if !self.thread => self.select((self.tab + 1) % 7),
-                Key::Back => return self.back(),
-                Key::Ok if !self.thread => self.open(),
-                Key::Ok => self.step(5),
+                Key::Left | Key::Right => match self.focus {
+                    Focus::Tabs(i) => {
+                        self.focus = Focus::Tabs((i + if key == Key::Left { 6 } else { 1 }) % 7)
+                    }
+                    _ if key == Key::Left => self.focus = Focus::Stories,
+                    _ if !self.list.is_empty() => self.focus = Focus::Comments,
+                    _ => (),
+                },
+                Key::Back if self.focus == Focus::Stories => return false,
+                Key::Back => self.focus = Focus::Stories,
+                Key::Ok => {
+                    if let Focus::Tabs(i) = self.focus {
+                        if i == self.tab {
+                            self.focus = Focus::Stories
+                        } else {
+                            self.select(i)
+                        }
+                    } else {
+                        self.show_qr()
+                    }
+                }
                 _ if matches!(wcode, 404 | 487) || matches!(sym, 115 | 0x4000003b) => self.save(),
                 _ if matches!(wcode, 403 | 486) || matches!(sym, 114 | 0x4000003a) => {
-                    if self.thread {
-                        self.open()
-                    } else {
-                        self.select(self.tab)
-                    }
+                    self.refresh()
+                }
+                _ if matches!(wcode, 405 | 488) || matches!(sym, 45 | 0x4000003c) => {
+                    self.resize(-1)
+                }
+                _ if matches!(wcode, 406 | 489) || matches!(sym, 43 | 61 | 0x4000003d) => {
+                    self.resize(1)
                 }
                 _ => (),
             },
             InputKind::Wheel { dy } => self.step(if dy > 0. { -1 } else { 1 }),
             InputKind::Click { x, y, .. } => {
                 if y > 955. {
-                    if x < 430. {
-                        if self.thread {
-                            self.open()
-                        } else {
-                            self.select(self.tab)
-                        }
-                    } else if x < 780. {
-                        self.save()
-                    } else if self.thread {
-                        return self.back();
-                    } else {
-                        self.open()
+                    match x as i32 {
+                        90..=315 => self.refresh(),
+                        316..=535 => self.save(),
+                        536..=730 => self.resize(-1),
+                        731..=940 => self.resize(1),
+                        941..=1210 => self.show_qr(),
+                        _ => (),
                     }
-                } else if y < 145. && x >= 490. && x < 1820. {
+                } else if y < 145. && (490.0..1820.0).contains(&x) {
                     self.select(((x - 490.) / 190.) as usize)
-                } else if self.thread {
-                    self.step(if y < 530. { -3 } else { 3 })
-                } else if x < 1150. && y >= 160. && y < 940. {
-                    let i = self.top + ((y - 160.) / 130.) as usize;
-                    if i < self.list.len() {
-                        self.row = i;
-                        self.open()
+                } else if x < 830. && y < 205. {
+                    self.focus = Focus::Tabs(self.tab)
+                } else if x < 830. && (205.0..935.0).contains(&y) {
+                    self.focus = Focus::Stories;
+                    self.choose(self.top + ((y - 205.) * self.row_count() as f32 / 730.) as usize)
+                } else if x >= 830. && !self.list.is_empty() {
+                    if self.focus == Focus::Comments {
+                        self.step(if y < 530. { -1 } else { 1 })
                     }
-                } else if x >= 1150. {
-                    self.open()
+                    self.focus = Focus::Comments;
                 }
             }
             InputKind::Pointer { x, y, .. }
-                if !self.thread && x < 1150. && (160.0..940.0).contains(&y) =>
+                if self.focus == Focus::Stories
+                    && (98.0..815.0).contains(&x)
+                    && (205.0..935.0).contains(&y) =>
             {
-                let i = self.top + ((y - 160.) / 130.) as usize;
-                if i < self.list.len() {
-                    self.row = i
-                }
+                self.choose(self.top + ((y - 205.) * self.row_count() as f32 / 730.) as usize)
             }
             _ => (),
         }
@@ -370,217 +575,320 @@ impl Reader {
         for (i, name) in FEEDS.iter().enumerate() {
             let x = 490. + 190. * i as f32;
             let active = self.tab == i;
-            if active {
-                rect(x + 12., 57., 166., 62., 31., ORANGE)
+            let focus = self.focus == Focus::Tabs(i);
+            if focus || active {
+                rect(
+                    x + 12.,
+                    57.,
+                    166.,
+                    62.,
+                    31.,
+                    if focus { WHITE } else { ORANGE },
+                )
             }
             label(
                 x + 95. - width(name, 29, true) / 2.,
                 69.,
                 29,
-                if active { DARK } else { DIM },
+                if active || focus { DARK } else { DIM },
                 true,
                 name,
             );
         }
+        let font = self.font();
+        let meta = (font - 5).clamp(20, 30);
+        let left = self.focus == Focus::Stories;
+        let right = self.focus == Focus::Comments;
+        let count = self.row_count();
+        let h = 730. / count as f32;
+        let rows = self.visible();
+        let lh = self.line_height();
         let current = self.list.get(self.row);
         let marked = current.is_some_and(|s| self.saved.iter().any(|v| v.id == s.id));
-        let (panel, w) = if self.thread {
-            (98., 608.)
+        let active = if left { ORANGE } else { DIM };
+        label(104., 153., 25, active, true, "STORIES");
+        let pos = if self.status.is_empty() {
+            format!(
+                "{}  /  {}",
+                self.row + 1,
+                if self.tab == 6 {
+                    self.list.len()
+                } else {
+                    self.ids.len()
+                }
+            )
         } else {
-            (1170., 650.)
+            self.status.clone()
         };
-        if let Some(s) = current {
-            rect(panel, 160., w, 774., 24., PANEL);
-            let x = panel + 38.;
-            label(
-                x,
-                194.,
-                26,
-                ORANGE,
-                true,
-                &short(&s.domain(), w - 76., 26, true),
-            );
-            let title = wrap(&s.title, w - 76., 36, true);
-            for (i, l) in title.iter().take(5).enumerate() {
-                label(x, 247. + 45. * i as f32, 36, WHITE, true, l)
+        label(806. - width(&pos, 23, false), 155., 23, DIM, false, &pos);
+        for (i, s) in self.list.iter().enumerate().skip(self.top).take(count) {
+            let y = 205. + (i - self.top) as f32 * h;
+            let selected = self.row == i;
+            if selected {
+                rect(
+                    98.,
+                    y,
+                    717.,
+                    h - 6.,
+                    15.,
+                    if left { [0.19, 0.15, 0.135, 1.] } else { PANEL },
+                );
+                rect(98., y + 12., 5., h - 30., 2., active)
+            } else {
+                rect(113., y + h - 4., 682., 1., 0., PANEL)
             }
-            let y = 253. + 45. * title.len().min(5) as f32;
+            let title = wrap(&s.title, 660., font, true);
+            let dy = (font as f32 * 1.22).ceil();
+            let start = y + (h - dy * title.len().min(2) as f32 - meta as f32 - 14.) / 2.;
+            for (j, line) in title.iter().take(2).enumerate() {
+                let l = if j == 1 && title.len() > 2 {
+                    short(&title[1..].join(" "), 660., font, true)
+                } else {
+                    line.clone()
+                };
+                label(123., start + j as f32 * dy, font, WHITE, true, &l)
+            }
+            let info = format!(
+                "{} pts   •   {} replies   •   {}   •   {}",
+                s.score,
+                s.descendants,
+                age(s.time),
+                s.domain()
+            );
             label(
-                x,
-                y,
-                25,
-                DIM,
+                123.,
+                start + dy * title.len().min(2) as f32 + 5.,
+                meta,
+                if selected { ORANGE } else { DIM },
                 false,
-                &format!("{}   •   {} ago", s.by, age(s.time)),
-            );
-            label(
-                x,
-                y + 43.,
-                26,
-                WHITE,
-                true,
-                &format!("{} points    /    {} comments", s.score, s.descendants),
-            );
-            if self.qr.as_ref().map(|q| q.0) != Some(s.id) {
-                self.qr = QrCode::new(s.link()).ok().map(|q| (s.id, q))
-            }
-            if let Some((_, q)) = &self.qr {
-                let n = q.width();
-                let scale = (248. / (n + 8) as f32).floor();
-                let size = scale * (n + 8) as f32;
-                let left = (panel + (w - size) / 2.).floor();
-                rect(left, 598., size, size, 0., [1.; 4]);
-                for j in 0..n {
-                    let mut i = 0;
-                    while i < n {
-                        if q[(i, j)] == Color::Light {
-                            i += 1;
-                            continue;
-                        }
-                        let start = i;
-                        while i < n && q[(i, j)] == Color::Dark {
-                            i += 1
-                        }
-                        rect(
-                            left + (start + 4) as f32 * scale,
-                            598. + (j + 4) as f32 * scale,
-                            (i - start) as f32 * scale,
-                            scale,
-                            0.,
-                            [0., 0., 0., 1.],
-                        );
+                &short(&info, 660., meta, false),
+            )
+        }
+        rect(843., 150., 978., 785., 20., PANEL);
+        if right {
+            rect(843., 174., 5., 737., 2., ORANGE)
+        }
+        label(
+            874.,
+            169.,
+            25,
+            if right { ORANGE } else { DIM },
+            true,
+            "DISCUSSION",
+        );
+        if let Some(s) = current {
+            let by = format!("{}   •   {} ago", s.by, age(s.time));
+            label(1789. - width(&by, 24, false), 170., 24, DIM, false, &by);
+        }
+        rect(874., 216., 915., 1., 0., [0.2, 0.23, 0.28, 1.]);
+        let thread = &mut self.thread;
+        if let Some(s) = current {
+            let needs_title = wrap(&s.title, 660., font, true).len() > 2;
+            if needs_title != thread.has_title {
+                if needs_title {
+                    thread
+                        .blocks
+                        .insert(0, Block::new(Comment(0, s.domain(), s.title.clone())));
+                    if thread.first > 0 || thread.offset > 0 {
+                        thread.first += 1
+                    }
+                } else {
+                    thread.blocks.remove(0);
+                    if thread.first == 0 {
+                        thread.offset = 0
+                    } else {
+                        thread.first -= 1
                     }
                 }
-                let prompt = if s.url.is_empty() {
-                    "Scan to open on Hacker News"
-                } else {
-                    "Scan to read the article"
-                };
-                label(
-                    panel + (w - width(prompt, 24, false)) / 2.,
-                    862.,
-                    24,
-                    DIM,
-                    false,
-                    prompt,
-                );
+                thread.has_title = needs_title;
             }
         }
-        if self.thread {
-            for (i, Line(d, b, l)) in self.lines.iter().skip(self.scroll).take(18).enumerate() {
-                let x = 760. + *d as f32 * 26.;
-                let y = 165. + i as f32 * 42.;
-                if *d > 0 {
-                    rect(x - 16., y, 3., 42., 0., [0.26, 0.31, 0.39, 1.])
+        thread.prepare(font, rows);
+        let mut n = 0;
+        'blocks: for (i, b) in thread.blocks.iter().enumerate().skip(thread.first) {
+            let d = b.comment.0.min(6) as f32;
+            let x = 876. + d * 23.;
+            for (j, l) in
+                b.lines
+                    .iter()
+                    .enumerate()
+                    .skip(if i == thread.first { thread.offset } else { 0 })
+            {
+                if n >= rows {
+                    break 'blocks;
+                }
+                let y = 235. + n as f32 * lh;
+                if d > 0. {
+                    rect(x - 13., y, 3., lh, 0., [0.26, 0.31, 0.39, 1.])
                 }
                 label(
                     x,
                     y,
-                    if *b { 26 } else { 29 },
-                    if *b { ORANGE } else { WHITE },
-                    *b,
+                    if j == 0 { font - 2 } else { font },
+                    if j == 0 { ORANGE } else { WHITE },
+                    j == 0,
                     l,
-                )
-            }
-            if self.lines.len() > 18 {
-                let h = 756. * 18. / self.lines.len() as f32;
-                rect(1816., 165., 5., 756., 2., PANEL);
-                rect(
-                    1816.,
-                    165. + 756. * self.scroll as f32 / self.lines.len() as f32,
-                    5.,
-                    h,
-                    2.,
-                    ORANGE,
-                )
-            }
-            if !self.status.is_empty() && self.lines.len() < 18 {
-                label(
-                    765.,
-                    170. + 42. * self.lines.len().min(17) as f32,
-                    28,
-                    DIM,
-                    false,
-                    &self.status,
-                )
-            }
-        } else {
-            for (i, s) in self.list.iter().enumerate().skip(self.top).take(6) {
-                let y = 160. + (i - self.top) as f32 * 130.;
-                let active = i == self.row;
-                if active {
-                    rect(98., y, 1038., 120., 18., [0.19, 0.15, 0.135, 1.]);
-                    rect(98., y + 14., 6., 92., 3., ORANGE)
-                } else {
-                    rect(110., y + 123., 1010., 1., 0., PANEL)
-                }
-                label(
-                    122.,
-                    y + 22.,
-                    27,
-                    if active { ORANGE } else { DIM },
-                    true,
-                    &format!("{:02}", i + 1),
                 );
-                label(
-                    192.,
-                    y + 17.,
-                    32,
-                    WHITE,
-                    true,
-                    &short(&s.title, 915., 32, true),
-                );
-                let meta = format!(
-                    "{} pts    •    {} comments    •    {}    •    {}",
-                    s.score,
-                    s.descendants,
-                    age(s.time),
-                    s.domain()
-                );
-                label(
-                    192.,
-                    y + 66.,
-                    25,
-                    if active { ORANGE } else { DIM },
-                    false,
-                    &short(&meta, 910., 25, false),
-                )
-            }
-            if self.list.is_empty() {
-                label(125., 210., 32, DIM, false, &self.status)
+                n += 1;
             }
         }
+        if n < rows && !thread.message.is_empty() {
+            label(876., 235. + n as f32 * lh, 26, DIM, false, &thread.message)
+        }
+        if thread.blocks.len() > 1 {
+            let f = thread.first as f32 / (thread.blocks.len() - 1) as f32;
+            rect(
+                1805.,
+                235. + f * 624.,
+                4.,
+                46.,
+                2.,
+                if right { ORANGE } else { DIM },
+            )
+        }
         rect(98., 954., 1722., 2., 0., PANEL);
-        rect(102., 991., 17., 17., 9., [1., 0.32, 0.32, 1.]);
-        label(135., 982., 26, WHITE, false, "Refresh");
-        rect(440., 991., 17., 17., 9., [0.25, 0.82, 0.53, 1.]);
+        for (x, c, s) in [
+            (102., [1., 0.32, 0.32, 1.], "Refresh"),
+            (
+                330.,
+                [0.25, 0.82, 0.53, 1.],
+                if marked { "Unsave" } else { "Save" },
+            ),
+            (550., [1., 0.82, 0.23, 1.], "A−"),
+            (755., [0.31, 0.62, 1., 1.], "A+"),
+        ] {
+            rect(x, 991., 17., 17., 9., c);
+            label(x + 32., 982., 26, WHITE, true, s)
+        }
+        let pct = format!("{}%", (font * 100 + 14) / 29);
+        label(650., 984., 23, DIM, false, &pct);
         label(
-            472.,
-            982.,
-            26,
-            WHITE,
-            false,
-            if marked { "Unsave" } else { "Save" },
-        );
-        label(
-            795.,
+            961.,
             982.,
             26,
             WHITE,
             true,
-            if self.thread {
-                "BACK   Stories"
+            if matches!(self.focus, Focus::Tabs(_)) {
+                "OK   Select"
             } else {
-                "OK   Discussion"
+                "OK   QR code"
             },
         );
-        let hint = if !self.status.is_empty() && !self.list.is_empty() {
-            &self.status
-        } else if self.thread {
-            "Up / Down   Scroll"
+        let hint = if !self.warning.is_empty() {
+            &self.warning
         } else {
-            "Left / Right   Change feed"
+            match self.focus {
+                Focus::Tabs(_) => "Left / Right   Choose feed",
+                Focus::Stories => "↑  Feeds at top      →  Comments",
+                Focus::Comments => "←  Stories      ↑ ↓  Scroll",
+            }
         };
-        label(1820. - width(hint, 25, false), 982., 25, DIM, false, hint)
+        label(1816. - width(hint, 25, false), 982., 25, DIM, false, hint);
+        if let Some(q) = &self.qr {
+            rect(0., 0., 1920., 1080., 0., [0., 0., 0., 0.82]);
+            rect(625., 205., 670., 670., 28., PANEL);
+            let domain = current.map(Story::domain).unwrap_or_default();
+            let domain = short(&domain, 590., 31, true);
+            label(
+                960. - width(&domain, 31, true) / 2.,
+                249.,
+                31,
+                WHITE,
+                true,
+                &domain,
+            );
+            let n = q.width();
+            let scale = (430. / (n + 8) as f32).floor();
+            let size = scale * (n + 8) as f32;
+            let x = (960. - size / 2.).floor();
+            let y = (535. - size / 2.).floor();
+            rect(x, y, size, size, 0., [0.85, 0.86, 0.88, 1.]);
+            for j in 0..n {
+                let mut i = 0;
+                while i < n {
+                    if q[(i, j)] == Color::Light {
+                        i += 1;
+                        continue;
+                    }
+                    let start = i;
+                    while i < n && q[(i, j)] == Color::Dark {
+                        i += 1
+                    }
+                    rect(
+                        x + (start + 4) as f32 * scale,
+                        y + (j + 4) as f32 * scale,
+                        (i - start) as f32 * scale,
+                        scale,
+                        0.,
+                        [0., 0., 0., 1.],
+                    )
+                }
+            }
+            let hint = "Scan to open   •   OK or Back to close";
+            label(
+                960. - width(hint, 26, false) / 2.,
+                789.,
+                26,
+                DIM,
+                false,
+                hint,
+            );
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn key(r: &mut Reader, k: Key, code: u32) -> bool {
+        r.input(InputKind::Key {
+            key: k,
+            sym: 0,
+            wcode: code,
+            edge: Edge::Down,
+            at_edge: false,
+        })
+    }
+    #[test]
+    fn panes_and_qr() {
+        let mut r = Reader::empty(std::env::temp_dir().join("hnnative-test-empty"));
+        r.list.push(Story::default());
+        assert!(r.qr.is_none());
+        key(&mut r, Key::Right, 0);
+        assert_eq!(r.focus, Focus::Comments);
+        key(&mut r, Key::Ok, 0);
+        assert!(r.qr.is_some());
+        key(&mut r, Key::Back, 0);
+        assert!(r.qr.is_none());
+        assert_eq!(r.focus, Focus::Comments);
+        key(&mut r, Key::Left, 0);
+        assert_eq!(r.focus, Focus::Stories);
+        key(&mut r, Key::Up, 0);
+        assert_eq!(r.focus, Focus::Tabs(0));
+        key(&mut r, Key::Left, 0);
+        assert_eq!(r.focus, Focus::Tabs(6));
+        key(&mut r, Key::Back, 0);
+        assert_eq!(r.focus, Focus::Stories)
+    }
+    #[test]
+    fn persisted_size_and_limits() {
+        let dir = std::env::temp_dir().join(format!("hnnative-size-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut r = Reader::empty(dir.clone());
+        key(&mut r, Key::Other, 489);
+        assert_eq!(Reader::empty(dir.clone()).size, DEFAULT + 1);
+        key(&mut r, Key::Other, 488);
+        assert_eq!(r.size, DEFAULT);
+        for _ in 0..10 {
+            key(&mut r, Key::Other, 406);
+        }
+        assert_eq!(r.size, SIZES.len() - 1);
+        for _ in 0..10 {
+            key(&mut r, Key::Other, 405);
+        }
+        assert_eq!(r.size, 0);
+        std::fs::write(dir.join("font-size"), "999").unwrap();
+        assert_eq!(read_size(&dir.join("font-size")), DEFAULT);
+        std::fs::remove_file(dir.join("font-size")).unwrap();
+        std::fs::remove_dir(dir).unwrap()
     }
 }

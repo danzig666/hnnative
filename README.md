@@ -1,12 +1,12 @@
 # hnnative
 
-Read Hacker News on an LG webOS TV with the Magic Remote. Browse Top, New, Best, Ask, Show and Jobs, open threaded discussions, and save stories on your TV. Scan the QR code next to a story to read the article on your phone.
+Read Hacker News on an LG webOS TV with the Magic Remote. Browse Top, New, Best, Ask, Show and Jobs, open threaded discussions, and save stories on your TV. Move through titles on the left and read their comments on the right. Press OK to show a QR code when you want to open an article on your phone.
 
 The app is read-only and needs no account or API key. It uses Rust, SDL2 and OpenGL ES.
 
 | Story feed | Threaded discussion |
 | --- | --- |
-| [![Top stories with points, comments and a QR code](docs/screenshots/feed.png)](docs/screenshots/feed.png) | [![Story details and indented replies](docs/screenshots/thread.png)](docs/screenshots/thread.png) |
+| [![Top stories and automatic discussion preview](docs/screenshots/feed.png)](docs/screenshots/feed.png) | [![Comments pane with larger text](docs/screenshots/thread.png)](docs/screenshots/thread.png) |
 
 Screenshots from the Windows simulator. Select either image for the full-size view.
 
@@ -25,20 +25,24 @@ Keep this repository URL for future releases. Each release includes a package ma
 
 For manual installation, download the ARM IPK from the [latest release](https://github.com/danzig666/hnnative/releases/latest) and install it with your webOS package installer.
 
-Version 0.1.0 was installed and launched on an LG C3. Other models have not been verified.
+Version 0.2.0 was installed and launched on an LG C3. Other models have not been verified.
 
 ## Controls
 
 | Remote | Action |
 | --- | --- |
-| Left / Right | Switch among Top, New, Best, Ask, Show, Jobs and Saved |
-| Up / Down or wheel | Change story or scroll comments |
-| OK | Open discussion or page down |
-| Back | Return to stories or close the reader |
+| Left / Right | Focus stories / comments |
+| Up / Down or wheel | Browse stories or scroll the discussion |
+| Up from the first story | Focus the feeds. Use Left / Right to choose, then OK or Down to enter |
+| Yellow / Blue | Decrease / increase reading size. On a keyboard use − and + or F3 and F4 |
+| OK | Show or hide the selected story’s QR code |
+| Back | Dismiss the QR code, return to stories, or exit from the story list |
 | Green or S | Save or remove a bookmark |
-| Red or R | Reload the current feed or thread |
+| Red or R | Refresh the active feed or discussion |
 
-Point at a story to preview it and click to read comments. Scan the QR code to open the linked page on your phone. Text posts appear above their comments. Links inside comments are displayed as plain text.
+Comments load automatically after you pause on a title. The orange indicator marks the active pane. A long headline appears in full above the discussion. You can also click a tab, a story, the discussion or the footer controls with the Magic Remote.
+
+Choose from seven text sizes (76% to 166%). The app saves the setting immediately alongside your local bookmarks and restores it at launch. QR codes always start hidden.
 
 Bookmarks are local story snapshots in saved.json. The TV uses a writable app data directory when available and temporary storage otherwise. On Windows the default is %LOCALAPPDATA%\hnnative.
 
@@ -64,4 +68,3 @@ The shell, simulator, packaging, vendored plx-native renderer and fonts derive f
 [Harmonic](https://github.com/SimonHalvdansson/Harmonic-HN) informed the API design. The [Hacker News API](https://github.com/HackerNews/API) supplies ordered IDs and story data in batches of eight. Algolia supplies discussion trees. When no tree is available the app checks Firebase for up to 24 top-level replies. Counts can differ while indexing catches up.
 
 The client logic is in crates/app/src/news.rs and reader.rs. This independent project is unaffiliated with Hacker News, Y Combinator or LG.
-
