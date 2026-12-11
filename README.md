@@ -1,28 +1,55 @@
 # hnnative
 
-Read Hacker News on an LG webOS TV with the Magic Remote. Browse Top, New, Best, Ask, Show and Jobs, open threaded discussions, and save stories on your TV. Move through titles on the left and read their comments on the right. Press OK to read a story on the TV or hold OK for a QR code.
+Read Hacker News on an LG webOS TV. Browse stories on the left, follow the discussion on the right, and press **OK** to read an article full screen. No account or API key is needed.
 
-The app is read-only and needs no account or API key. It uses Rust, SDL2 and OpenGL ES.
+[Install with Homebrew Channel](#install-with-homebrew-channel) · [Download the ARM IPK](https://github.com/danzig666/hnnative/releases/download/v0.8.0/io.github.danzig666.hnnative_0.8.0_arm.ipk) · [Compare fonts](#compare-fonts) · [Remote controls](#controls)
+
+**New in [0.8.0](https://github.com/danzig666/hnnative/releases/tag/v0.8.0)** — Press **0** for a live preview of 11 offline reading fonts. The TV remembers your font and size independently.
 
 | Story feed | Threaded discussion |
 | --- | --- |
 | [![Top stories and automatic discussion preview](docs/screenshots/feed.png)](docs/screenshots/feed.png) | [![Jumping to another top-level comment](docs/screenshots/thread.png)](docs/screenshots/thread.png) |
 
-Screenshots from the Windows simulator. Select either image for the full-size view.
+Captured in the 0.8.0 Windows simulator at 1920 × 1080. Select a screenshot to see it full size.
 
 ## Reading fonts
 
 Press **0** or click **Font** in the footer of the feed or Reader Mode. Use the arrows, wheel or pointer to preview the current headline and a sample paragraph at your reading size. Press **OK** or click a family to save it. **Back** cancels. Keyboard users can also press **F**.
 
-![Previewing PT Serif at 128%](docs/screenshots/fonts.png)
+![Previewing PT Serif at 114%](docs/screenshots/fonts.png)
 
 Your choice applies to story titles, comment text and articles. The controls stay in Inter. Font size and family are stored separately on the TV. All 11 families work offline.
 
-| Style | Families |
+### Compare fonts
+
+These screenshots show the same sample article at **114%**. Compare the letter shapes and how many words fit on each line.
+
+| Atkinson Hyperlegible | PT Serif |
 | --- | --- |
-| Sans serif | Inter (default), Atkinson Hyperlegible, Lato, PT Sans, Barlow, Alegreya Sans |
-| Serif and slab serif | PT Serif, Crimson Text, Zilla Slab |
-| Monospace | IBM Plex Mono, Space Mono |
+| [![Reader Mode in Atkinson Hyperlegible](docs/screenshots/atkinson.png)](docs/screenshots/atkinson.png) | [![Reader Mode in PT Serif](docs/screenshots/pt-serif.png)](docs/screenshots/pt-serif.png) |
+
+| Zilla Slab | IBM Plex Mono |
+| --- | --- |
+| [![Reader Mode in Zilla Slab](docs/screenshots/zilla-slab.png)](docs/screenshots/zilla-slab.png) | [![Reader Mode in IBM Plex Mono](docs/screenshots/ibm-plex-mono.png)](docs/screenshots/ibm-plex-mono.png) |
+
+<details>
+<summary>All 11 fonts at full resolution</summary>
+
+| Family | Reader Mode |
+| --- | --- |
+| Inter (default) | [View full size](docs/screenshots/reader.png) |
+| Atkinson Hyperlegible | [View full size](docs/screenshots/atkinson.png) |
+| Lato | [View full size](docs/screenshots/lato.png) |
+| PT Sans | [View full size](docs/screenshots/pt-sans.png) |
+| Barlow | [View full size](docs/screenshots/barlow.png) |
+| Alegreya Sans | [View full size](docs/screenshots/alegreya-sans.png) |
+| PT Serif | [View full size](docs/screenshots/pt-serif.png) |
+| Crimson Text | [View full size](docs/screenshots/crimson-text.png) |
+| Zilla Slab | [View full size](docs/screenshots/zilla-slab.png) |
+| IBM Plex Mono | [View full size](docs/screenshots/ibm-plex-mono.png) |
+| Space Mono | [View full size](docs/screenshots/space-mono.png) |
+
+</details>
 
 The ten additional families come from [Google Fonts](https://github.com/google/fonts/tree/main/ofl). Regular and bold files ship with each family’s [SIL Open Font License notice](crates/app/pkg).
 
@@ -30,7 +57,7 @@ The ten additional families come from [Google Fonts](https://github.com/google/f
 
 Press **OK** on a story to read it full screen. [dom_smoothie](https://github.com/niklak/dom_smoothie) applies a Rust implementation of Mozilla’s Readability approach to separate the article from surrounding site navigation. The app renders paragraphs, section headings, lists, quotations and code in its own dark theme. Text posts use the Hacker News submission directly.
 
-![Reader Mode with a sample text post](docs/screenshots/reader.png)
+![Reader Mode in Inter at 114%](docs/screenshots/reader.png)
 
 | While reading | Action |
 | --- | --- |
@@ -48,7 +75,7 @@ The reader estimates reading time and progress. It remembers the last three clos
 
 ## Install with Homebrew Channel
 
-Reader Mode is available in development builds since 0.4.0. The published Homebrew version may have different controls.
+If you already added the hnnative repository, refresh the app list and select **Update**. For a first installation, follow these steps.
 
 1. Open **Homebrew Channel → Settings → Add repository**.
 2. Enter this URL and save it.
@@ -109,4 +136,4 @@ The shell, simulator, packaging, vendored plx-native renderer and fonts derive f
 
 [Harmonic](https://github.com/SimonHalvdansson/Harmonic-HN) informed the API design. The [Hacker News API](https://github.com/HackerNews/API) supplies ordered IDs and story data in batches of eight. Algolia supplies discussion trees. When no tree is available the app checks Firebase for up to 24 top-level replies. Counts can differ while indexing catches up.
 
-The client logic is in crates/app/src/news.rs, reader.rs, article.rs and reading.rs. This independent project is unaffiliated with Hacker News, Y Combinator or LG.
+The client logic is in crates/app/src/news.rs, reader.rs, article.rs, reading.rs and fonts.rs. This independent project is unaffiliated with Hacker News, Y Combinator or LG.
