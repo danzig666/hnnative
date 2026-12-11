@@ -181,6 +181,8 @@ struct Thread {
     shift: Offset,
     has_title: bool,
     blocks: Vec<Block>,
+    // The cursor can move through several replies without moving the viewport.
+    selected: usize,
     first: usize,
     offset: usize,
     message: String,
@@ -192,17 +194,77 @@ impl Thread {
     fn jump(&mut self, forward: bool) {
         self.shift.0 = 0.;
         let next = if forward {
-            (self.first + 1..self.blocks.len()).find(|&i| self.blocks[i].comment.0 == 0)
+            (self.selected + 1..self.blocks.len()).find(|&i| self.blocks[i].comment.0 == 0)
         } else {
-            (0..self.first)
+            (0..self.selected)
                 .rev()
                 .find(|&i| self.blocks[i].comment.0 == 0)
                 .or(Some(0))
         };
         if let Some(i) = next {
+            self.selected = i;
             self.first = i;
             self.offset = 0
         }
+    }
+
+    // Row coordinates are relative to the viewport. Only wrap blocks we visit.
+    fn block_at(&mut self, row: usize, font: i32) -> Option<usize> {
+        let mut line = self.offset + row;
+        for (i, b) in self.blocks.iter_mut().enumerate().skip(self.first) {
+            b.layout(font, self.face);
+            if line < b.lines.len() {
+                return Some(i);
+            }
+            line -= b.lines.len();
+        }
+        None
+    }
+    fn keep_visible(&mut self, font: i32, rows: usize) {
+        if self.blocks.is_empty() {
+            return;
+        }
+        let last = self
+            .block_at(rows - 1, font)
+            .unwrap_or(self.blocks.len() - 1);
+        self.selected = self.selected.clamp(self.first, last);
+    }
+    fn navigate(&mut self, dir: isize, font: i32, rows: usize) -> isize {
+        if self.blocks.is_empty() {
+            return 0;
+        }
+        self.keep_visible(font, rows);
+        let i = self.selected;
+        let top = self.blocks[self.first..i]
+            .iter()
+            .map(|b| b.lines.len())
+            .sum::<usize>() as isize
+            - self.offset as isize;
+        let height = self.blocks[i].lines.len() as isize;
+        let bottom = top + height;
+        let view = rows as isize;
+        let page = (view * 7 / 10).max(1);
+        // Keep the same comment selected until its remaining text can be read.
+        let delta = if dir > 0 && bottom > view {
+            (bottom - view).min(page)
+        } else if dir < 0 && top < 0 {
+            top.max(-page)
+        } else {
+            let next = i.saturating_add_signed(dir).min(self.blocks.len() - 1);
+            if next == i {
+                return 0;
+            }
+            self.selected = next;
+            let block = &mut self.blocks[next];
+            block.layout(font, self.face);
+            let visible = (block.lines.len() as isize).min(view);
+            if dir > 0 {
+                (bottom + visible - view).max(0)
+            } else {
+                (top - visible).min(0)
+            }
+        };
+        self.lines_by(delta, font, rows)
     }
 
     fn prepare(&mut self, font: i32, rows: usize) -> usize {
@@ -516,7 +578,25 @@ impl Reader {
                     } else {
                         String::new()
                     };
-                    self.thread.blocks.extend(v.into_iter().map(Block::new))
+                    let start = self.thread.blocks.len();
+                    self.thread.blocks.extend(v.into_iter().map(Block::new));
+                    // Start on a complete reply when the introduction fits above it.
+                    if start > 0
+                        && self.thread.first == 0
+                        && self.thread.offset == 0
+                        && start < self.thread.blocks.len()
+                    {
+                        let rows = self.visible();
+                        let font = self.style(Pane::Comments).px();
+                        self.thread.prepare(font, rows);
+                        let intro = self.thread.blocks[..start]
+                            .iter()
+                            .map(|b| b.lines.len())
+                            .sum::<usize>();
+                        if intro < rows && intro + self.thread.blocks[start].lines.len() <= rows {
+                            self.thread.selected = start;
+                        }
+                    }
                 }
                 Err(e) => {
                     crate::log(&e.to_string());
@@ -618,6 +698,7 @@ impl Reader {
                 let before = t.shift.0;
                 let n = t.shift.advance(seconds * TEXT_RATE, above, below);
                 t.lines_by(n, font, rows);
+                t.keep_visible(font, rows);
                 let moved = n != 0 || t.shift.0 != before;
                 if moved {
                     self.focus = Focus::Comments
@@ -689,9 +770,9 @@ impl Reader {
             }
             Focus::Comments => {
                 let before = std::mem::take(&mut self.thread.shift).0;
-                let moved =
-                    self.thread
-                        .lines_by(dir * 3, self.style(Pane::Comments).px(), self.visible());
+                let font = self.style(Pane::Comments).px();
+                let rows = self.visible();
+                let moved = self.thread.navigate(dir, font, rows);
                 if animate {
                     self.scroll_motion.retarget(moved as f32 - before);
                 }
@@ -724,6 +805,15 @@ impl Reader {
             self.preview()
         } else {
             self.select(self.tab)
+        }
+    }
+    fn point_comment(&mut self, y: f32) {
+        let line = (y - COMMENTS_Y) / self.line_height();
+        if line >= 0. && line < self.visible() as f32 {
+            let row = (line + self.thread.shift.0).floor() as usize;
+            if let Some(i) = self.thread.block_at(row, self.style(Pane::Comments).px()) {
+                self.thread.selected = i;
+            }
         }
     }
     pub fn input(&mut self, k: InputKind<u32>) -> bool {
@@ -868,11 +958,12 @@ impl Reader {
                     self.focus = Focus::Stories;
                     self.hover(y)
                 } else if x >= DIVIDE && !self.list.is_empty() {
-                    if self.focus == Focus::Comments {
-                        self.step(if y < 530. { -1 } else { 1 }, false)
-                    }
                     self.focus = Focus::Comments;
+                    self.point_comment(y);
                 }
+            }
+            InputKind::Pointer { x, y, .. } if self.focus == Focus::Comments && x >= DIVIDE => {
+                self.point_comment(y)
             }
             InputKind::Pointer { x, y, .. }
                 if self.focus == Focus::Stories
@@ -1041,11 +1132,15 @@ impl Reader {
                     thread
                         .blocks
                         .insert(0, Block::new(Comment(0, s.domain(), s.title.clone())));
+                    if thread.blocks.len() > 1 {
+                        thread.selected += 1;
+                    }
                     if thread.first > 0 || thread.offset > 0 {
                         thread.first += 1
                     }
                 } else {
                     thread.blocks.remove(0);
+                    thread.selected = thread.selected.saturating_sub(1);
                     if thread.first == 0 {
                         thread.offset = 0
                     } else {
@@ -1054,6 +1149,9 @@ impl Reader {
                 }
                 thread.has_title = needs_title;
             }
+        }
+        if right {
+            thread.keep_visible(font, rows);
         }
         // Look back across already laid-out comments when the animation
         // starts above the new logical anchor.
@@ -1082,6 +1180,27 @@ impl Reader {
         'blocks: for (i, b) in thread.blocks.iter().enumerate().skip(first) {
             let d = b.comment.0.min(6) as f32;
             let x = 870. + d * 23.;
+            let focused = right && i == thread.selected;
+            if focused {
+                let hidden = if i == first { skip } else { 0 };
+                let y = COMMENTS_Y + n as f32 * lh - shift;
+                let h = ((b.lines.len() - hidden).min(rows - n) as f32 * lh)
+                    .min(COMMENTS_Y + rows as f32 * lh - y);
+                // Keep the ring visible even when the comment spans multiple screens.
+                let left = x - 18.;
+                let w = 1878. - left;
+                if h > 8. {
+                    rect(left, y, w, h, 13., ORANGE);
+                    rect(
+                        left + 3.,
+                        y + 3.,
+                        w - 6.,
+                        h - 6.,
+                        10.,
+                        [0.19, 0.15, 0.135, 1.],
+                    );
+                }
+            }
             for (j, l) in b
                 .lines
                 .iter()
@@ -1092,7 +1211,7 @@ impl Reader {
                     break 'blocks;
                 }
                 let y = COMMENTS_Y + n as f32 * lh - shift;
-                if d > 0. {
+                if d > 0. && !focused {
                     rect(x - 13., y, 3., lh, 0., [0.26, 0.31, 0.39, 1.])
                 }
                 if j == 0 {
@@ -1103,7 +1222,7 @@ impl Reader {
                     } else {
                         l.to_owned()
                     };
-                    if n > 0 {
+                    if n > 0 && !focused {
                         rect(x, y + 1., 1860. - x, 1., 0., [0.17, 0.2, 0.25, 1.])
                     }
                     label(
@@ -1329,15 +1448,57 @@ mod tests {
             })
             .collect();
         key(&mut r, Key::Down, 0);
-        assert_eq!((r.thread.first, r.thread.offset), (1, 1));
-        assert_eq!(r.scroll_motion.offset, -3.);
+        assert_eq!(r.thread.selected, 1);
+        assert_eq!((r.thread.first, r.thread.offset), (0, 0));
+        for _ in 0..11 {
+            key(&mut r, Key::Down, 0);
+        }
+        assert_eq!(r.thread.selected, 12);
+        assert_eq!((r.thread.first, r.thread.offset), (1, 0));
+        assert_eq!(r.scroll_motion.offset, -2.);
         let end = r.scroll_motion.start.unwrap() + std::time::Duration::from_millis(121);
         assert!(r.scroll_motion.tick(end));
         assert_eq!(r.scroll_motion.offset, 0.);
         assert!(!r.scroll_motion.tick(end));
         key(&mut r, Key::Up, 0);
+        assert_eq!(r.thread.selected, 11);
+        assert_eq!(r.scroll_motion.offset, 0.);
+        for _ in 0..11 {
+            key(&mut r, Key::Up, 0);
+        }
         assert_eq!((r.thread.first, r.thread.offset), (0, 0));
-        assert_eq!(r.scroll_motion.offset, 3.);
+        assert_eq!(r.scroll_motion.offset, 2.);
+    }
+    #[test]
+    fn comment_cursor_handles_replies_boundaries_and_long_comments() {
+        let mut t = Thread::default();
+        for (depth, len) in [(0, 2), (1, 3), (2, 25), (0, 2)] {
+            t.blocks.push(Block {
+                comment: Comment(depth, "user".into(), "body".into()),
+                lines: vec![String::new(); len],
+            });
+        }
+        assert_eq!(t.navigate(-1, 29, 10), 0);
+        assert_eq!(t.navigate(1, 29, 10), 0);
+        assert_eq!(t.selected, 1);
+        assert_eq!(t.navigate(1, 29, 10), 5);
+        assert_eq!((t.first, t.selected), (2, 2));
+        for delta in [7, 7, 1] {
+            assert_eq!(t.navigate(1, 29, 10), delta);
+            assert_eq!(t.selected, 2);
+        }
+        assert_eq!(t.navigate(1, 29, 10), 2);
+        assert_eq!(t.selected, 3);
+        assert_eq!(t.navigate(1, 29, 10), 0);
+        assert_eq!(t.navigate(-1, 29, 10), -2);
+        assert_eq!(t.selected, 2);
+        for delta in [-7, -7, -1] {
+            assert_eq!(t.navigate(-1, 29, 10), delta);
+        }
+        assert_eq!(t.navigate(-1, 29, 10), -3);
+        assert_eq!(t.selected, 1);
+        t.jump(true);
+        assert_eq!((t.first, t.selected), (3, 3));
     }
     #[test]
     fn density_and_navigation() {

@@ -8,9 +8,9 @@ Read Hacker News on an LG webOS TV. Browse stories on the left, follow the discu
 
 | Story feed | Threaded discussion |
 | --- | --- |
-| [![Top stories and automatic discussion preview](docs/screenshots/feed.png)](docs/screenshots/feed.png) | [![Jumping to another top-level comment](docs/screenshots/thread.png)](docs/screenshots/thread.png) |
+| [![Top stories and automatic discussion preview](docs/screenshots/feed.png)](docs/screenshots/feed.png) | [![A highlighted reply in the discussion](docs/screenshots/thread.png)](docs/screenshots/thread.png) |
 
-Captured in the 0.11.1 Windows simulator at 1920 × 1080. Select a screenshot to see it full size.
+Captured in the Windows simulator at 1920 × 1080. Select a screenshot to see it full size.
 
 ## Reading fonts
 
@@ -98,7 +98,7 @@ Version 0.11.1 was installed and launched on an LG C3. Other models have not bee
 | --- | --- |
 | Left / Right | Switch panes. Press Left again from stories for the feeds or Right again from comments for the next top-level comment |
 | Channel up / down or Page Up / Down | Page through stories or jump between top-level comments |
-| Up / Down or wheel | Browse stories or scroll the discussion |
+| Up / Down or wheel | Browse stories or move the highlight one comment at a time, including nested replies |
 | Up from the first story | Focus the feeds. Use Left / Right to choose, then OK or Down to enter |
 | 0 / Font | Preview and choose a reading font |
 | Yellow / Blue | Decrease / increase reading size. On a keyboard use − and + or F3 and F4 |
@@ -107,7 +107,7 @@ Version 0.11.1 was installed and launched on an LG C3. Other models have not bee
 | Green or S | Save or remove a bookmark |
 | Red or R | Refresh the active feed or discussion |
 
-**Magic Remote edge scrolling** — Rest the pointer near the top or bottom of the screen over the pane you want to scroll. Scrolling starts within 26 pixels of the edge. Move into the outermost four pixels for full speed (14 stories or 24 lines per second). Move back toward the center to stop. This also works in full-screen Reader Mode. Up and Down glide one story or three lines in 120 milliseconds. Repeated presses adjust the destination as you scroll. The wheel still moves in steps.
+**Magic Remote edge scrolling** — Rest the pointer near the top or bottom of the screen over the pane you want to scroll. Scrolling starts within 26 pixels of the edge. Move into the outermost four pixels for full speed (14 stories or 24 lines per second). Move back toward the center to stop. This also works in full-screen Reader Mode. Press Right to focus the discussion. An orange outline marks the current comment. Up and Down move between comments, scrolling through long ones in overlapping steps. In Reader Mode they move three lines at a time. Repeated presses adjust the destination as you scroll. The wheel still moves in steps.
 
 At 100% text size the reader fits eight stories and up to 24 lines of discussion. Comments load automatically after you pause on a title. Return to one of the last four loaded discussions in the same feed to resume reading where you left off. Refreshing the feed or changing feeds clears those positions. A star marks bookmarks, and OP identifies replies from the person who submitted the story. The orange indicator marks the active pane. A long headline appears in full above the discussion. You can also click a tab, a story, the discussion or the footer controls with the Magic Remote.
 
