@@ -2,9 +2,9 @@
 
 Read Hacker News on an LG webOS TV. Browse stories on the left, follow the discussion on the right, and press **OK** to read an article full screen. No account or API key is needed.
 
-[Install with Homebrew Channel](#install-with-homebrew-channel) · [Download the ARM IPK](https://github.com/danzig666/hnnative/releases/download/v0.10.0/io.github.danzig666.hnnative_0.10.0_arm.ipk) · [Compare fonts](#compare-fonts) · [Remote controls](#controls)
+[Install with Homebrew Channel](#install-with-homebrew-channel) · [Download the ARM IPK](https://github.com/danzig666/hnnative/releases/download/v0.11.1/io.github.danzig666.hnnative_0.11.1_arm.ipk) · [Compare fonts](#compare-fonts) · [Remote controls](#controls)
 
-**Development build 0.11.1** — Press **0**, pick a font and press **OK**. One choice covers stories, comments and Reader Mode. Text and controls use softer greys for OLED screens.
+**New in [0.11.1](https://github.com/danzig666/hnnative/releases/tag/v0.11.1)** — Press **0**, pick a font and press **OK**. One choice covers stories, comments and Reader Mode. Text and controls use softer greys for OLED screens.
 
 | Story feed | Threaded discussion |
 | --- | --- |
@@ -19,8 +19,6 @@ Press **0** or click **Font**. Preview with the arrows, wheel or pointer. Press 
 ![Reading font picker](docs/screenshots/fonts.png)
 
 All 11 fonts work offline. Yellow and Blue adjust text size for the focused view. If your previous fonts differed, the app uses the story-list font and keeps all three sizes. Controls stay in Inter.
-
-On the [0.10.0 release](https://github.com/danzig666/hnnative/releases/tag/v0.10.0), press **Green** in the picker to apply a font everywhere.
 
 ### Compare fonts
 
@@ -92,7 +90,7 @@ Keep this repository URL for future releases. Each release includes a package ma
 
 For manual installation, download the ARM IPK from the [latest release](https://github.com/danzig666/hnnative/releases/latest) and install it with your webOS package installer.
 
-Version 0.10.0 was installed and launched on an LG C3. Other models have not been verified.
+Version 0.11.1 was installed and launched on an LG C3. Other models have not been verified.
 
 ## Controls
 
