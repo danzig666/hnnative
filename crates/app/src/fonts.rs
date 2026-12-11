@@ -21,9 +21,70 @@ impl Face {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Style {
+    pub face: Face,
+    pub size: usize,
+}
+
+impl Pane {
+    fn settings_file(self) -> &'static str {
+        match self {
+            Pane::Stories => "font-stories.json",
+            Pane::Comments => "font-comments.json",
+            Pane::Article => "font-reader.json",
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            Pane::Stories => "Story list",
+            Pane::Comments => "Comments",
+            Pane::Article => "Reader Mode",
+        }
+    }
+}
+impl Style {
+    pub(super) fn load(dir: &std::path::Path) -> [Self; 3] {
+        // Pre-0.9 shared settings remain the fallback until each pane is customized.
+        let legacy = Style {
+            face: Face::load(&dir.join("font-family")),
+            size: read_size(&dir.join("font-size")),
+        };
+        [Pane::Stories, Pane::Comments, Pane::Article].map(|pane| {
+            let Some(v) = std::fs::read(dir.join(pane.settings_file()))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            else {
+                return legacy;
+            };
+            let face = text::FAMILIES
+                .iter()
+                .position(|f| Some(f.0) == v["family"].as_str())
+                .map(Face)
+                .unwrap_or(legacy.face);
+            let size = v["size"]
+                .as_u64()
+                .filter(|n| *n < SIZES.len() as u64)
+                .map(|n| n as usize)
+                .unwrap_or(legacy.size);
+            Style { face, size }
+        })
+    }
+    pub(super) fn resized(mut self, delta: isize) -> Self {
+        self.size = self.size.saturating_add_signed(delta).min(SIZES.len() - 1);
+        self
+    }
+    pub(super) fn px(self) -> i32 {
+        SIZES[self.size]
+    }
+    pub(super) fn percent(self) -> i32 {
+        (self.px() * 100 + 14) / 29
+    }
+}
+
 impl Reader {
     pub(super) fn font_input(&mut self, k: &InputKind<u32>) -> bool {
-        let Some(mut choice) = self.picker else {
+        let Some(mut style) = self.picker else {
             let open = match *k {
                 InputKind::Key {
                     edge: Edge::Down,
@@ -42,13 +103,30 @@ impl Reader {
             };
             if open {
                 self.reading.press = None;
-                self.picker = Some(self.face);
+                self.picker = Some(self.style(self.active_pane()));
                 self.font_error = false;
             }
             return open;
         };
+        let mut choice = style.face;
         let mut accept = false;
         match *k {
+            InputKind::Key {
+                edge: Edge::Down,
+                sym,
+                wcode,
+                ..
+            } if matches!(wcode, 405 | 488) || matches!(sym, 45 | 0x4000003c) => {
+                style = style.resized(-1)
+            }
+            InputKind::Key {
+                edge: Edge::Down,
+                sym,
+                wcode,
+                ..
+            } if matches!(wcode, 406 | 489) || matches!(sym, 43 | 61 | 0x4000003d) => {
+                style = style.resized(1)
+            }
             InputKind::Key {
                 key: Key::Up | Key::Left,
                 edge: Edge::Down | Edge::Repeat,
@@ -79,6 +157,12 @@ impl Reader {
                     choice = Face(((y - 146.) / 75.) as usize);
                     accept = click;
                 } else if click && (875.0..975.).contains(&y) {
+                    if (1400.0..1590.).contains(&x) {
+                        style = style.resized(-1);
+                    }
+                    if (1590.0..1820.).contains(&x) {
+                        style = style.resized(1);
+                    }
                     if (754.0..1074.).contains(&x) {
                         accept = true
                     }
@@ -90,36 +174,56 @@ impl Reader {
             }
             _ => return true,
         }
-        self.picker = Some(choice);
-        if accept {
-            if atomic_write(
-                &self.file.with_file_name("font-family"),
-                choice.name().as_bytes(),
-            )
-            .is_err()
-            {
-                self.font_error = true;
-                return true;
-            }
+        style.face = choice;
+        self.picker = Some(style);
+        if accept && self.save_style(style) {
             self.picker = None;
-            self.apply_face(choice);
         }
         true
     }
-    pub(super) fn apply_face(&mut self, face: Face) {
-        self.face = face;
-        self.titles.clear();
-        let size = self.font();
-        for thread in
-            std::iter::once(&mut self.thread).chain(self.recent.iter_mut().map(|(_, t)| t))
+    pub(super) fn save_style(&mut self, style: Style) -> bool {
+        let pane = self.active_pane();
+        let data = serde_json::json!({"family":style.face.name(),"size":style.size});
+        if atomic_write(
+            &self.file.with_file_name(pane.settings_file()),
+            data.to_string().as_bytes(),
+        )
+        .is_err()
         {
-            thread.face = face;
-            thread.resize(size)
+            self.warning = "Could not save reading settings".into();
+            self.font_error = true;
+            return false;
         }
-        self.reading.set_face(face);
+        self.warning.clear();
+        if crate::DATA_TEMPORARY.load(std::sync::atomic::Ordering::Relaxed) {
+            self.warning = "Temporary storage only".into()
+        }
+        let old = self.style(pane);
+        self.styles[pane as usize] = style;
+        if old != style {
+            match pane {
+                Pane::Stories => {
+                    self.titles.clear();
+                    self.story_shift.0 = 0.;
+                    self.align();
+                }
+                Pane::Comments => {
+                    for thread in std::iter::once(&mut self.thread)
+                        .chain(self.recent.iter_mut().map(|(_, t)| t))
+                    {
+                        thread.face = style.face;
+                        thread.resize(style.px());
+                    }
+                }
+                Pane::Article => self.reading.set_face(style.face),
+            }
+        }
+        true
     }
-    pub(super) fn draw_fonts(&self, choice: Face) {
-        label(84., 55., 43, WHITE, true, "Reading font");
+    pub(super) fn draw_fonts(&self, style: Style) {
+        let choice = style.face;
+        let pane = self.active_pane();
+        label(84., 55., 43, WHITE, true, pane.title());
         label(
             555.,
             73.,
@@ -143,12 +247,12 @@ impl Reader {
                 false,
                 name,
             );
-            if face == self.face {
+            if face == self.style(pane).face {
                 label(527., y + 20., 20, DIM, true, "In use")
             }
         }
         rect(700., 60., 1148., 945., 25., PANEL);
-        let font = self.font();
+        let font = style.px();
         let pct = (font * 100 + 14) / 29;
         label(
             758.,
@@ -204,8 +308,11 @@ impl Reader {
             )
         }
         rect(754., 884., 320., 76., 16., ORANGE);
-        label(795., 902., 28, DARK, true, "OK   Use font");
+        label(795., 902., 28, DARK, true, "OK   Apply");
         label(1110., 904., 26, WHITE, true, "Back   Cancel");
-        label(1562., 905., 24, DIM, false, "↑ ↓   Preview");
+        rect(1430., 913., 18., 18., 9., [1., 0.82, 0.23, 1.]);
+        label(1466., 902., 28, WHITE, true, "A−");
+        rect(1638., 913., 18., 18., 9., [0.31, 0.62, 1., 1.]);
+        label(1674., 902., 28, WHITE, true, "A+");
     }
 }

@@ -18,7 +18,9 @@ Press **0** or click **Font** in the footer of the feed or Reader Mode. Use the 
 
 ![Previewing PT Serif at 114%](docs/screenshots/fonts.png)
 
-Your choice applies to story titles, comment text and articles. The controls stay in Inter. Font size and family are stored separately on the TV. All 11 families work offline.
+**In 0.9.0**, the story list, comments and Reader Mode each remember their own font and size. Focus a pane with Left or Right, or open an article. Press **0** to change that view. In the picker, use Yellow and Blue to preview a size, then **OK** to save both choices or **Back** to cancel. Outside the picker, Yellow and Blue save the focused view’s size immediately. Upgrading starts all three views with your previous settings.
+
+In 0.8.0 the three views share one setting. The controls stay in Inter. Font size and family are stored separately on the TV. All 11 families work offline.
 
 ### Compare fonts
 
@@ -111,9 +113,15 @@ Version 0.8.0 was installed and launched on an LG C3. Other models have not been
 
 At 100% text size the reader fits eight stories and up to 24 lines of discussion. Comments load automatically after you pause on a title. Return to one of the last four loaded discussions in the same feed to resume reading where you left off. Refreshing the feed or changing feeds clears those positions. A star marks bookmarks, and OP identifies replies from the person who submitted the story. The orange indicator marks the active pane. A long headline appears in full above the discussion. You can also click a tab, a story, the discussion or the footer controls with the Magic Remote.
 
-Choose from seven text sizes (76% to 166%). The app saves the setting immediately alongside your local bookmarks and restores it at launch. QR codes always start hidden.
+Choose from seven text sizes (76% to 166%). Your preferences are stored locally alongside your bookmarks. QR codes always start hidden.
 
 Bookmarks are local story snapshots in saved.json. The TV uses a writable app data directory when available and temporary storage otherwise. On Windows the default is %LOCALAPPDATA%\hnnative.
+
+## GitHub Actions
+
+Open [Build and release webOS](https://github.com/danzig666/hnnative/actions/workflows/webos.yml) and select **Run workflow**. Leave **Publish** unchecked to run the offline tests, compile the ARM IPK, verify its checksum and download the package and Homebrew files as a workflow artifact.
+
+To publish a new version, first update the workspace version, lockfile and appinfo.json on main. Run the workflow from main with **Publish** checked. It creates a GitHub release for that version, attaches the IPK and both JSON files, marks it latest and syncs the repository index. Existing tags and releases are protected. A push alone never publishes anything.
 
 ## Build and test
 

@@ -261,7 +261,14 @@ impl PageView {
                 a.links.len()
             ),
         );
-        label(884., 1031., 24, ORANGE, true, "0   Font");
+        label(
+            884.,
+            1031.,
+            24,
+            ORANGE,
+            true,
+            &format!("0   Font    {}%", (font * 100 + 14) / 29),
+        );
         label(1190., 1031., 24, WHITE, true, "OK  QR");
         label(1440., 1031., 24, [1., 0.82, 0.23, 1.], true, "A−");
         label(1540., 1031., 24, [0.31, 0.62, 1., 1.], true, "A+");
@@ -403,7 +410,7 @@ impl Reader {
         }
     }
     pub(super) fn read_input(&mut self, k: InputKind<u32>) {
-        let font = self.font();
+        let font = self.style(Pane::Article).px();
         let mut key = Key::Other;
         let mut code = 0;
         let mut sym = 0;

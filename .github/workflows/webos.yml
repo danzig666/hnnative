@@ -1,0 +1,118 @@
+name: Build and release webOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a new GitHub release and update Homebrew (main only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check package version
+        id: version
+        run: |
+          python3 - <<'PY'
+          import json, os, re, tomllib
+          from pathlib import Path
+          version = json.loads(Path("crates/app/pkg/appinfo.json").read_text())["version"]
+          assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+          assert tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"] == version
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"version={version}", file=out)
+          PY
+      - name: Install build dependencies
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add armv7-unknown-linux-gnueabi
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.13.0
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsdl2-dev libsdl2-ttf-dev libgl-dev
+      - name: Run offline tests
+        run: cargo test --locked -p hnnative-app --features sim
+      - name: Cross-compile ARM IPK and generate Homebrew files
+        run: |
+          cargo xtask ipk
+          cargo xtask release-manifest
+          git diff --exit-code -- Cargo.lock
+      - name: Verify the package, manifest and repository
+        working-directory: target/ipk
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          v = os.environ["VERSION"]
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/v{v}/"
+          manifest = Path("io.github.danzig666.hnnative.manifest.json")
+          m = json.loads(manifest.read_text())
+          entry = json.loads(Path("repo.json").read_text())["packages"][0]
+          assert entry["manifest"] == m and entry["manifestUrl"] == base + manifest.name
+          ipk = Path(f"io.github.danzig666.hnnative_{v}_arm.ipk")
+          assert m["version"] == v and m["ipkUrl"] == base + ipk.name
+          assert ipk.stat().st_size == m["ipkSize"]
+          assert hashlib.sha256(ipk.read_bytes()).hexdigest() == m["ipkHash"]["sha256"]
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hnnative-${{ steps.version.outputs.version }}
+          if-no-files-found: error
+          path: |
+            target/ipk/*.ipk
+            target/ipk/*.manifest.json
+            target/ipk/repo.json
+
+  release:
+    needs: build
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: hnnative-${{ needs.build.outputs.version }}
+          path: dist
+      - name: Publish the verified package and Homebrew feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          if git ls-remote --exit-code origin "refs/tags/$tag" || gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Existing tag or release $tag. Bump the package version first."
+            exit 1
+          fi
+          gh release create "$tag" dist/*.ipk dist/*.manifest.json dist/repo.json \
+            --draft --target "$GITHUB_SHA" --generate-notes --title "hnnative $VERSION for LG webOS"
+          gh release edit "$tag" --draft=false --latest
+          cp dist/repo.json repo.json
+          if ! git diff --quiet -- repo.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add repo.json
+            git commit -m "Update Homebrew index for $tag"
+            git push origin HEAD:main
+          fi

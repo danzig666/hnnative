@@ -26,7 +26,7 @@ fn rect(x: f32, y: f32, w: f32, h: f32, r: f32, c: Ink) {
 }
 #[path = "fonts.rs"]
 mod fonts;
-use fonts::Face;
+use fonts::{Face, Style};
 fn label(x: f32, y: f32, size: i32, c: Ink, b: bool, s: &str) {
     Face(0).label(x, y, size, c, b, s)
 }
@@ -296,8 +296,8 @@ impl KeyMotion {
 }
 
 pub struct Reader {
-    face: Face,
-    picker: Option<Face>,
+    styles: [Style; 3],
+    picker: Option<Style>,
     font_error: bool,
     scroll_motion: KeyMotion,
     focus_motion: KeyMotion,
@@ -320,13 +320,11 @@ pub struct Reader {
     page: Job<Page>,
     status: String,
     qr: Option<QrCode>,
-    size: usize,
     warning: String,
 }
 impl Reader {
     pub fn new(dir: PathBuf) -> Self {
         let mut r = Self::empty(dir);
-        r.apply_face(Face::load(&r.file.with_file_name("font-family")));
         r.select(0);
         r
     }
@@ -336,11 +334,14 @@ impl Reader {
             .ok()
             .and_then(|v| serde_json::from_slice(&v).ok())
             .unwrap_or_default();
+        let styles = Style::load(&dir);
+        let mut reading = reading::Reading::default();
+        reading.set_face(styles[Pane::Article as usize].face);
         Self {
-            face: Face::default(),
+            styles,
             picker: None,
             font_error: false,
-            reading: Default::default(),
+            reading,
             scroll_motion: Default::default(),
             focus_motion: Default::default(),
             client: news::client(),
@@ -356,22 +357,34 @@ impl Reader {
             titles: Default::default(),
             focus: Focus::Stories,
             recent: Default::default(),
-            thread: Thread::default(),
+            thread: Thread {
+                face: styles[Pane::Comments as usize].face,
+                ..Thread::default()
+            },
             page: None,
             status: String::new(),
             qr: None,
-            size: read_size(&dir.join("font-size")),
+
             warning: String::new(),
         }
     }
-    fn font(&self) -> i32 {
-        SIZES[self.size]
+    fn style(&self, pane: Pane) -> Style {
+        self.styles[pane as usize]
+    }
+    fn active_pane(&self) -> Pane {
+        if self.reading.active() {
+            Pane::Article
+        } else if self.focus == Focus::Comments {
+            Pane::Comments
+        } else {
+            Pane::Stories
+        }
     }
     fn row_count(&self) -> usize {
-        [10, 9, 8, 7, 6, 5, 5][self.size]
+        [10, 9, 8, 7, 6, 5, 5][self.style(Pane::Stories).size]
     }
     fn line_height(&self) -> f32 {
-        (self.font() as f32 * 1.24).ceil()
+        (self.style(Pane::Comments).px() as f32 * 1.24).ceil()
     }
     fn visible(&self) -> usize {
         (COMMENTS_H / self.line_height()).floor() as usize
@@ -384,26 +397,8 @@ impl Reader {
             .min(self.list.len().saturating_sub(self.row_count()));
     }
     fn resize(&mut self, delta: isize) {
-        self.story_shift.0 = 0.;
-        self.titles.clear();
-        self.size = self.size.saturating_add_signed(delta).min(SIZES.len() - 1);
-        self.align();
-        let font = self.font();
-        self.thread.resize(font);
-        for (_, thread) in &mut self.recent {
-            thread.resize(font)
-        }
-        self.warning.clear();
-        if atomic_write(
-            &self.file.with_file_name("font-size"),
-            self.size.to_string().as_bytes(),
-        )
-        .is_err()
-        {
-            self.warning = "Could not save text size".into()
-        } else if crate::DATA_TEMPORARY.load(std::sync::atomic::Ordering::Relaxed) {
-            self.warning = "Temporary storage only".into()
-        }
+        let style = self.style(self.active_pane()).resized(delta);
+        self.save_style(style);
     }
     fn select(&mut self, tab: usize) {
         self.tab = tab;
@@ -419,7 +414,7 @@ impl Reader {
         self.next = 0;
         self.page = None;
         self.thread = Thread {
-            face: self.face,
+            face: self.style(Pane::Comments).face,
             ..Thread::default()
         };
         self.status.clear();
@@ -450,7 +445,7 @@ impl Reader {
     }
     fn preview(&mut self) {
         self.thread = Thread {
-            face: self.face,
+            face: self.style(Pane::Comments).face,
             ..Thread::default()
         };
         let Some(s) = self.list.get(self.row) else {
@@ -612,7 +607,7 @@ impl Reader {
         if seconds == 0. {
             return false;
         }
-        let font = self.font();
+        let font = self.style(pane).px();
         match pane {
             Pane::Article => self.reading.glide(seconds * TEXT_RATE, font),
             Pane::Comments => {
@@ -694,7 +689,9 @@ impl Reader {
             }
             Focus::Comments => {
                 let before = std::mem::take(&mut self.thread.shift).0;
-                let moved = self.thread.lines_by(dir * 3, self.font(), self.visible());
+                let moved =
+                    self.thread
+                        .lines_by(dir * 3, self.style(Pane::Comments).px(), self.visible());
                 if animate {
                     self.scroll_motion.retarget(moved as f32 - before);
                 }
@@ -894,7 +891,8 @@ impl Reader {
             return;
         }
         if self.reading.active() {
-            self.reading.draw(self.font(), self.scroll_motion.offset);
+            self.reading
+                .draw(self.style(Pane::Article).px(), self.scroll_motion.offset);
             self.overlay();
             return;
         }
@@ -924,7 +922,8 @@ impl Reader {
                 name,
             );
         }
-        let font = self.font();
+        let stories = self.style(Pane::Stories);
+        let font = stories.px();
         let meta = (font - 7).clamp(19, 28);
         let left = self.focus == Focus::Stories;
         let right = self.focus == Focus::Comments;
@@ -981,9 +980,11 @@ impl Reader {
                 rect(29., y + h - 4., 785., 1., 0., PANEL)
             }
             let title = self.titles.entry(s.id).or_insert_with(|| {
-                let mut title = self.face.wrap(&s.title, TITLE_W, font, true);
+                let mut title = stories.face.wrap(&s.title, TITLE_W, font, true);
                 if title.len() > 2 {
-                    title[1] = self.face.short(&title[1..].join(" "), TITLE_W, font, true)
+                    title[1] = stories
+                        .face
+                        .short(&title[1..].join(" "), TITLE_W, font, true)
                 }
                 title
             });
@@ -991,7 +992,8 @@ impl Reader {
             let start = y + (h - dy * title.len().min(2) as f32 - meta as f32 - 10.) / 2.;
             for (j, line) in title.iter().take(2).enumerate() {
                 let l = line;
-                self.face
+                stories
+                    .face
                     .label(37., start + j as f32 * dy, font, WHITE, true, &l)
             }
             let saved = self.saved.iter().any(|v| v.id == s.id);
@@ -1030,6 +1032,7 @@ impl Reader {
             label(1881. - width(&by, 24, false), 81., 24, DIM, false, &by);
         }
         rect(865., 117., 1016., 1., 0., [0.2, 0.23, 0.28, 1.]);
+        let font = self.style(Pane::Comments).px();
         let thread = &mut self.thread;
         if let Some(s) = current {
             let needs_title = self.titles.get(&s.id).is_some_and(|t| t.len() > 2);
@@ -1116,7 +1119,7 @@ impl Reader {
                         &caption,
                     );
                 } else {
-                    self.face.label(x, y, font, WHITE, false, l)
+                    thread.face.label(x, y, font, WHITE, false, l)
                 }
                 n += 1;
             }
@@ -1157,7 +1160,7 @@ impl Reader {
             rect(x, 1039., 17., 17., 9., c);
             label(x + 32., 1030., 26, WHITE, true, s)
         }
-        let pct = format!("{}%", (font * 100 + 14) / 29);
+        let pct = format!("{}%", self.style(self.active_pane()).percent());
         label(606., 1033., 23, DIM, false, &pct);
         label(
             863.,
@@ -1367,24 +1370,98 @@ mod tests {
     fn font_preview_cancel_save_and_recover() {
         let dir = std::env::temp_dir().join(format!("hn-font-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("font-family");
+        let file = dir.join("font-stories.json");
         let mut r = Reader::empty(dir.clone());
         assert!(text::FAMILIES.len() >= 11);
         key(&mut r, Key::Other, 48);
         key(&mut r, Key::Up, 0);
-        assert_eq!(r.picker, Some(Face(text::FAMILIES.len() - 1)));
+        assert_eq!(
+            r.picker.map(|s| s.face),
+            Some(Face(text::FAMILIES.len() - 1))
+        );
         assert!(r.edge_target(200.).is_none());
         key(&mut r, Key::Back, 0);
         assert!(!file.exists());
         key(&mut r, Key::Other, 48);
         key(&mut r, Key::Down, 0);
         key(&mut r, Key::Ok, 0);
-        assert_eq!(Face::load(&file), Face(1));
-        assert_eq!(r.thread.face, Face(1));
-        assert_eq!(r.size, DEFAULT);
+        assert_eq!(
+            Reader::empty(dir.clone()).style(Pane::Stories).face,
+            Face(1)
+        );
+        assert_eq!(r.thread.face, Face(0));
+        assert_eq!(r.style(Pane::Stories).size, DEFAULT);
         std::fs::write(&file, "missing").unwrap();
-        assert_eq!(Face::load(&file), Face(0));
+        assert_eq!(
+            Reader::empty(dir.clone()).style(Pane::Stories).face,
+            Face(0)
+        );
         std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap()
+    }
+    #[test]
+    fn migrate_and_persist_independent_styles() {
+        let dir = std::env::temp_dir().join(format!("hn-styles-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("font-family"), "Lato").unwrap();
+        std::fs::write(dir.join("font-size"), "3").unwrap();
+        let mut r = Reader::empty(dir.clone());
+        assert_eq!(
+            r.styles,
+            [Style {
+                face: Face(2),
+                size: 3
+            }; 3]
+        );
+        key(&mut r, Key::Other, 488);
+        r.focus = Focus::Comments;
+        key(&mut r, Key::Other, 48);
+        key(&mut r, Key::Down, 0);
+        key(&mut r, Key::Other, 489);
+        key(&mut r, Key::Ok, 0);
+        assert_eq!(r.thread.face, Face(3));
+        assert_eq!(r.row_count(), 8);
+        let mut post = Story::default();
+        post.text = "hello".into();
+        r.list.push(post);
+        r.open_article();
+        key(&mut r, Key::Other, 48);
+        key(&mut r, Key::Up, 0);
+        key(&mut r, Key::Other, 489);
+        key(&mut r, Key::Back, 0);
+        assert_eq!(r.style(Pane::Article).size, 3);
+        key(&mut r, Key::Other, 48);
+        key(&mut r, Key::Up, 0);
+        key(&mut r, Key::Ok, 0);
+        key(&mut r, Key::Other, 489);
+        key(&mut r, Key::Other, 489);
+        let restored = Reader::empty(dir.clone());
+        assert_eq!(
+            restored.styles,
+            [
+                Style {
+                    face: Face(2),
+                    size: 2
+                },
+                Style {
+                    face: Face(3),
+                    size: 4
+                },
+                Style {
+                    face: Face(1),
+                    size: 5
+                }
+            ]
+        );
+        for name in [
+            "font-family",
+            "font-size",
+            "font-stories.json",
+            "font-comments.json",
+            "font-reader.json",
+        ] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
         std::fs::remove_dir(dir).unwrap()
     }
     #[test]
@@ -1393,20 +1470,24 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let mut r = Reader::empty(dir.clone());
         key(&mut r, Key::Other, 489);
-        assert_eq!(Reader::empty(dir.clone()).size, DEFAULT + 1);
+        assert_eq!(
+            Reader::empty(dir.clone()).style(Pane::Stories).size,
+            DEFAULT + 1
+        );
         key(&mut r, Key::Other, 488);
-        assert_eq!(r.size, DEFAULT);
+        assert_eq!(r.style(Pane::Stories).size, DEFAULT);
         for _ in 0..10 {
             key(&mut r, Key::Other, 406);
         }
-        assert_eq!(r.size, SIZES.len() - 1);
+        assert_eq!(r.style(Pane::Stories).size, SIZES.len() - 1);
         for _ in 0..10 {
             key(&mut r, Key::Other, 405);
         }
-        assert_eq!(r.size, 0);
+        assert_eq!(r.style(Pane::Stories).size, 0);
         std::fs::write(dir.join("font-size"), "999").unwrap();
         assert_eq!(read_size(&dir.join("font-size")), DEFAULT);
         std::fs::remove_file(dir.join("font-size")).unwrap();
+        std::fs::remove_file(dir.join("font-stories.json")).unwrap();
         std::fs::remove_dir(dir).unwrap()
     }
 }
