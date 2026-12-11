@@ -14,7 +14,6 @@ pub const MIN_SHARE: f32 = 0.25;
 pub struct Glide {
     since: Option<(i8, u32)>,
     last: Option<u32>,
-    step_due: f32,
 }
 
 impl Glide {
@@ -34,7 +33,7 @@ impl Glide {
             Some((d, s)) if d == dir => s,
             _ => {
                 self.since = Some((dir, now));
-                self.step_due = 0.0;
+
                 now
             }
         };
@@ -46,23 +45,27 @@ impl Glide {
         let ramp = ramp * ramp * (3.0 - 2.0 * ramp);
         Some((dir, share(from_edge, band) * ramp, dt))
     }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    Stories,
+    Comments,
+    Article,
+}
 
-    /// For lists that move by whole rows: whether a row step is due this frame, `rows_per_s` at the
-    /// very edge. The first step comes right after the dwell.
-    pub fn step(&mut self, side: Option<(i8, f32, f32)>, now: u32, rows_per_s: f32) -> Option<i8> {
-        let (dir, _, dt) = self.frame(side, now)?;
-        if self.step_due == 0.0 {
-            self.step_due = f32::EPSILON;
-            return Some(dir);
-        }
-        let (_, from_edge, band) = side?;
-        // Steps without the ease-in, so the first ones do not lag; nearness still sets the pace.
-        self.step_due += rows_per_s * share(from_edge, band) * dt;
-        if self.step_due >= 1.0 {
-            self.step_due -= 1.0;
-            return Some(dir);
-        }
-        None
+/// A fractional row below the top of a viewport. Keep it separate from the
+/// integer anchor so long articles and tiny movements retain precision.
+#[derive(Default)]
+pub struct Offset(pub f32);
+impl Offset {
+    pub fn advance(&mut self, delta: f32, above: usize, below: usize) -> isize {
+        let v = (self.0 + delta).clamp(-(above as f32), below as f32);
+        let whole = v.floor();
+        self.0 = v - whole;
+        whole as isize
+    }
+    pub fn pixels(&self, height: f32) -> f32 {
+        (self.0 * height).round()
     }
 }
 
@@ -94,17 +97,23 @@ mod tests {
     }
 
     #[test]
-    fn row_steps_come_faster_nearer_the_edge() {
-        let count = |from_edge: f32| {
-            let mut g = Glide::default();
-            (0..200)
-                .filter(|i| {
-                    g.step(Some((-1, from_edge, 50.0)), 1000 + i * 16, 6.0)
-                        .is_some()
-                })
-                .count()
-        };
-        let (far, near) = (count(45.0), count(0.0));
-        assert!(near > far * 2 && far >= 2, "near {near}, far {far}");
+    fn partial_rows_reverse_and_clamp() {
+        let mut p = Offset::default();
+        assert_eq!(p.advance(0.25, 0, 3), 0);
+        assert_eq!(p.pixels(40.), 10.);
+        assert_eq!(p.advance(0.875, 0, 3), 1);
+        assert_eq!(p.advance(-0.25, 1, 2), -1);
+        assert_eq!(p.pixels(40.), 35.);
+        assert_eq!(p.advance(-1., 0, 3), 0);
+        assert_eq!(p.0, 0.);
+        assert_eq!(p.advance(2., 4, 1), 1);
+        assert_eq!(p.0, 0.);
+    }
+    #[test]
+    fn glide_restarts_on_reverse() {
+        let mut g = Glide::default();
+        g.frame(Some((1, 0., 48.)), 0);
+        assert!(g.frame(Some((1, 0., 48.)), 600).is_some());
+        assert!(g.frame(Some((-1, 0., 48.)), 610).is_none());
     }
 }

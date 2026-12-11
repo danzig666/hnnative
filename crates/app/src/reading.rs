@@ -12,6 +12,7 @@ struct PageView {
     lines: Vec<(usize, Kind, String)>,
     block: usize,
     offset: usize,
+    shift: Offset,
     size: i32,
 }
 fn domain(url: &str) -> String {
@@ -34,6 +35,7 @@ impl PageView {
             lines: vec![],
             block: 0,
             offset: 0,
+            shift: Offset::default(),
             size: 0,
         };
         p.reload();
@@ -46,6 +48,7 @@ impl PageView {
         self.lines.clear();
         self.block = 0;
         self.offset = 0;
+        self.shift.0 = 0.;
         self.job = Some(rx);
         std::thread::Builder::new()
             .name("reader".into())
@@ -135,6 +138,7 @@ impl PageView {
             self.lines.clear();
             self.block = 0;
             self.offset = 0;
+            self.shift.0 = 0.;
             if self.article.is_some() {
                 while self.block < anchor {
                     self.fill(self.lines.len() + 1)
@@ -146,6 +150,7 @@ impl PageView {
         self.offset = self.offset.min(self.lines.len().saturating_sub(rows));
     }
     fn scroll(&mut self, font: i32, delta: isize) {
+        self.shift.0 = 0.;
         let rows = capacity(font);
         self.prepare(font, rows);
         let target = self.offset.saturating_add_signed(delta);
@@ -211,8 +216,16 @@ impl PageView {
             rect(328., 108., 1264. * pct as f32 / 100., 4., 2., ORANGE)
         }
         let lh = line_height(font);
-        for (i, (b, k, s)) in self.lines.iter().skip(self.offset).take(rows).enumerate() {
-            let y = 143. + i as f32 * lh;
+        let shift = self.shift.pixels(lh);
+        gfx::clip_set(320., 143., 1280., rows as f32 * lh + 3.);
+        for (i, (b, k, s)) in self
+            .lines
+            .iter()
+            .skip(self.offset)
+            .take(rows + usize::from(shift > 0.))
+            .enumerate()
+        {
+            let y = 143. + i as f32 * lh - shift;
             let size = type_size(font, *k, *b);
             let (x, color) = match k {
                 Kind::Quote => {
@@ -230,6 +243,7 @@ impl PageView {
             };
             label(x, y, size, color, *k == Kind::Heading, s);
         }
+        gfx::clip_clear();
         rect(328., 951., 1264., 1., 0., PANEL);
         label(
             330.,
@@ -271,6 +285,23 @@ pub(super) struct Reading {
     links: Option<usize>,
 }
 impl Reading {
+    pub(super) fn can_glide(&self) -> bool {
+        self.links.is_none() && self.stack.last().is_some_and(|p| p.article.is_some())
+    }
+    pub(super) fn glide(&mut self, delta: f32, font: i32) -> bool {
+        let Some(p) = self.stack.last_mut() else {
+            return false;
+        };
+        let rows = capacity(font);
+        p.prepare(font, rows);
+        p.fill(p.offset + rows + 2);
+        let below = p.lines.len().saturating_sub(p.offset + rows);
+        let before = p.shift.0;
+        let n = p.shift.advance(delta, p.offset, below);
+        p.offset = p.offset.saturating_add_signed(n);
+        n != 0 || p.shift.0 != before
+    }
+
     pub(super) fn active(&self) -> bool {
         !self.stack.is_empty()
     }

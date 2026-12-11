@@ -77,7 +77,7 @@ fn fetch(raw: &str) -> Result<(String, String)> {
             .timeout(Duration::from_secs(12))
             .connect_timeout(Duration::from_secs(5))
             .resolve_to_addrs(host, &addrs)
-            .user_agent("hnnative/0.4 (LG webOS; article reader)")
+            .user_agent("hnnative/0.5 (LG webOS; article reader)")
             .build()?;
         let res = c
             .get(url.clone())

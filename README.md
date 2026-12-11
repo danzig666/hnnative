@@ -46,7 +46,7 @@ Keep this repository URL for future releases. Each release includes a package ma
 
 For manual installation, download the ARM IPK from the [latest release](https://github.com/danzig666/hnnative/releases/latest) and install it with your webOS package installer.
 
-Version 0.4.0 was installed and launched on an LG C3. Other models have not been verified.
+Version 0.5.0 was installed and launched on an LG C3. Other models have not been verified.
 
 ## Controls
 
@@ -61,6 +61,8 @@ Version 0.4.0 was installed and launched on an LG C3. Other models have not been
 | Back | Dismiss the QR code, return to stories, or exit from the story list |
 | Green or S | Save or remove a bookmark |
 | Red or R | Refresh the active feed or discussion |
+
+**Magic Remote edge scrolling** — Rest the pointer near the top or bottom of the screen over the pane you want to scroll. Move closer to the edge to speed up or back toward the center to stop. This also works in full-screen Reader Mode. Arrow keys and the wheel still move in steps.
 
 At 100% text size the reader fits seven stories and up to 20 lines of discussion. Comments load automatically after you pause on a title. Return to one of the last four loaded discussions in the same feed to resume reading where you left off. Refreshing the feed or changing feeds clears those positions. A star marks bookmarks, and OP identifies replies from the person who submitted the story. The orange indicator marks the active pane. A long headline appears in full above the discussion. You can also click a tab, a story, the discussion or the footer controls with the Magic Remote.
 

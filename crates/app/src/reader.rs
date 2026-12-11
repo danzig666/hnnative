@@ -1,3 +1,4 @@
+use crate::edge::{Offset, Pane};
 use crate::news::{self, Comment, Story, FEEDS};
 use plx_gfx::{gfx, text};
 use plx_machine::machine::{Edge, InputKind, Key};
@@ -156,6 +157,7 @@ impl Block {
 }
 #[derive(Default)]
 struct Thread {
+    shift: Offset,
     has_title: bool,
     blocks: Vec<Block>,
     first: usize,
@@ -167,6 +169,7 @@ struct Thread {
 impl Thread {
     // Move by conversation, skipping replies nested under the current root.
     fn jump(&mut self, forward: bool) {
+        self.shift.0 = 0.;
         let next = if forward {
             (self.first + 1..self.blocks.len()).find(|&i| self.blocks[i].comment.0 == 0)
         } else {
@@ -193,12 +196,19 @@ impl Thread {
         available.saturating_sub(self.offset)
     }
     fn scroll(&mut self, dir: isize, font: i32, rows: usize) {
+        self.shift.0 = 0.;
+        self.lines_by(dir * 3, font, rows)
+    }
+    fn lines_by(&mut self, dir: isize, font: i32, rows: usize) {
+        if dir == 0 {
+            return;
+        }
         if self.blocks.is_empty() {
             return;
         }
         if dir > 0 {
-            let available = self.prepare(font, rows + 3);
-            for _ in 0..available.saturating_sub(rows).min(3) {
+            let available = self.prepare(font, rows + dir as usize);
+            for _ in 0..available.saturating_sub(rows).min(dir as usize) {
                 self.offset += 1;
                 if self.offset == self.blocks[self.first].lines.len() {
                     self.first += 1;
@@ -206,7 +216,7 @@ impl Thread {
                 }
             }
         } else {
-            for _ in 0..3 {
+            for _ in 0..dir.unsigned_abs() {
                 if self.offset > 0 {
                     self.offset -= 1
                 } else if self.first > 0 {
@@ -219,6 +229,7 @@ impl Thread {
         }
     }
     fn resize(&mut self, font: i32) {
+        self.shift.0 = 0.;
         let prev = self.blocks.get(self.first).map_or(0, |b| b.lines.len());
         for b in &mut self.blocks {
             b.lines.clear()
@@ -243,6 +254,9 @@ pub struct Reader {
     list: Vec<Story>,
     row: usize,
     top: usize,
+    story_shift: Offset,
+    // Cache line breaks across frames, invalidated on a feed or size change.
+    titles: std::collections::HashMap<u64, Vec<String>>,
     focus: Focus,
     recent: std::collections::VecDeque<(usize, Thread)>,
     thread: Thread,
@@ -275,6 +289,8 @@ impl Reader {
             list: vec![],
             row: 0,
             top: 0,
+            story_shift: Offset::default(),
+            titles: Default::default(),
             focus: Focus::Stories,
             recent: Default::default(),
             thread: Thread::default(),
@@ -305,6 +321,8 @@ impl Reader {
             .min(self.list.len().saturating_sub(self.row_count()));
     }
     fn resize(&mut self, delta: isize) {
+        self.story_shift.0 = 0.;
+        self.titles.clear();
         self.size = self.size.saturating_add_signed(delta).min(SIZES.len() - 1);
         self.align();
         let font = self.font();
@@ -328,9 +346,11 @@ impl Reader {
         self.tab = tab;
         self.row = 0;
         self.top = 0;
+        self.story_shift.0 = 0.;
         self.focus = Focus::Stories;
         self.qr = None;
         self.recent.clear();
+        self.titles.clear();
         self.list.clear();
         self.ids.clear();
         self.next = 0;
@@ -456,6 +476,17 @@ impl Reader {
         }
     }
     fn choose(&mut self, i: usize) {
+        self.story_shift.0 = 0.;
+        self.focus_story(i);
+        self.align()
+    }
+    fn hover(&mut self, y: f32) {
+        let count = self.row_count();
+        let i =
+            self.top + (((y - 171.) * count as f32 / 778.) + self.story_shift.0).floor() as usize;
+        self.focus_story(i)
+    }
+    fn focus_story(&mut self, i: usize) {
         if i >= self.list.len() {
             return;
         }
@@ -476,7 +507,6 @@ impl Reader {
                 self.recent.truncate(4);
             }
             self.row = i;
-            self.align();
             if let Some((_, thread)) = cached {
                 self.thread = thread
             } else {
@@ -485,6 +515,79 @@ impl Reader {
         }
         if self.row + 4 >= self.list.len() && self.next < self.ids.len() && self.page.is_none() {
             self.more()
+        }
+    }
+    pub fn edge_target(&self, x: f32) -> Option<Pane> {
+        if self.qr.is_some() || self.reading.press.is_some() {
+            return None;
+        }
+        if self.reading.active() {
+            return self.reading.can_glide().then_some(Pane::Article);
+        }
+        if matches!(self.focus, Focus::Tabs(_)) {
+            return None;
+        }
+        Some(if x < 830. {
+            Pane::Stories
+        } else {
+            Pane::Comments
+        })
+    }
+    pub fn glide(&mut self, pane: Pane, seconds: f32) -> bool {
+        if seconds == 0. {
+            return false;
+        }
+        let font = self.font();
+        match pane {
+            Pane::Article => self.reading.glide(seconds * 6., font),
+            Pane::Comments => {
+                let rows = self.visible();
+                let t = &mut self.thread;
+                let below = t.prepare(font, rows + 2).saturating_sub(rows);
+                let above = t.offset + t.first;
+                let before = t.shift.0;
+                let n = t.shift.advance(seconds * 6., above, below);
+                t.lines_by(n, font, rows);
+                let moved = n != 0 || t.shift.0 != before;
+                if moved {
+                    self.focus = Focus::Comments
+                }
+                moved
+            }
+            Pane::Stories => {
+                let count = self.row_count();
+                let end = self.list.len().saturating_sub(count);
+                if seconds > 0.
+                    && self.top + 3 >= end
+                    && self.next < self.ids.len()
+                    && self.page.is_none()
+                    && self.status.is_empty()
+                {
+                    self.more()
+                }
+                let before = self.story_shift.0;
+                let n =
+                    self.story_shift
+                        .advance(seconds * 3.5, self.top, end.saturating_sub(self.top));
+                if n == 0 && before == self.story_shift.0 {
+                    return false;
+                }
+                self.top = self.top.saturating_add_signed(n);
+                self.focus = Focus::Stories;
+                // Keep the selection visible without snapping the viewport to the row.
+                let first = self.top + usize::from(self.story_shift.0 > 0.08);
+                let last = self.top + count - 1 + usize::from(self.story_shift.0 > 0.92);
+                let index = self.row.clamp(first, last);
+                if index != self.row {
+                    self.focus_story(index)
+                }
+                // Do not download a new discussion for every row passing under the pointer.
+                if let Some(due) = self.thread.due.as_mut() {
+                    *due = (*due)
+                        .max(std::time::Instant::now() + std::time::Duration::from_millis(120))
+                }
+                true
+            }
         }
     }
     fn step(&mut self, dir: isize) {
@@ -660,7 +763,7 @@ impl Reader {
                     self.focus = Focus::Tabs(self.tab)
                 } else if x < 830. && (171.0..949.0).contains(&y) {
                     self.focus = Focus::Stories;
-                    self.choose(self.top + ((y - 171.) * self.row_count() as f32 / 778.) as usize)
+                    self.hover(y)
                 } else if x >= 830. && !self.list.is_empty() {
                     if self.focus == Focus::Comments {
                         self.step(if y < 530. { -1 } else { 1 })
@@ -673,7 +776,7 @@ impl Reader {
                     && (98.0..815.0).contains(&x)
                     && (171.0..949.0).contains(&y) =>
             {
-                self.choose(self.top + ((y - 171.) * self.row_count() as f32 / 778.) as usize)
+                self.hover(y)
             }
             _ => (),
         }
@@ -737,8 +840,16 @@ impl Reader {
             self.status.clone()
         };
         label(806. - width(&pos, 23, false), 128., 23, DIM, false, &pos);
-        for (i, s) in self.list.iter().enumerate().skip(self.top).take(count) {
-            let y = 171. + (i - self.top) as f32 * h;
+        gfx::clip_set(94., 171., 728., 778.);
+        let dy_story = self.story_shift.pixels(h);
+        for (i, s) in self
+            .list
+            .iter()
+            .enumerate()
+            .skip(self.top)
+            .take(count + usize::from(dy_story > 0.))
+        {
+            let y = 171. + (i - self.top) as f32 * h - dy_story;
             let selected = self.row == i;
             if selected {
                 rect(
@@ -753,15 +864,17 @@ impl Reader {
             } else {
                 rect(113., y + h - 4., 682., 1., 0., PANEL)
             }
-            let title = wrap(&s.title, 660., font, true);
+            let title = self.titles.entry(s.id).or_insert_with(|| {
+                let mut title = wrap(&s.title, 660., font, true);
+                if title.len() > 2 {
+                    title[1] = short(&title[1..].join(" "), 660., font, true)
+                }
+                title
+            });
             let dy = (font as f32 * 1.16).ceil();
             let start = y + (h - dy * title.len().min(2) as f32 - meta as f32 - 10.) / 2.;
             for (j, line) in title.iter().take(2).enumerate() {
-                let l = if j == 1 && title.len() > 2 {
-                    short(&title[1..].join(" "), 660., font, true)
-                } else {
-                    line.clone()
-                };
+                let l = line;
                 label(123., start + j as f32 * dy, font, WHITE, true, &l)
             }
             let saved = self.saved.iter().any(|v| v.id == s.id);
@@ -782,6 +895,7 @@ impl Reader {
                 &short(&info, 660., meta, false),
             )
         }
+        gfx::clip_clear();
         rect(843., 124., 978., 820., 19., PANEL);
         if right {
             rect(843., 144., 5., 780., 2., ORANGE)
@@ -801,7 +915,7 @@ impl Reader {
         rect(870., 178., 919., 1., 0., [0.2, 0.23, 0.28, 1.]);
         let thread = &mut self.thread;
         if let Some(s) = current {
-            let needs_title = wrap(&s.title, 660., font, true).len() > 2;
+            let needs_title = self.titles.get(&s.id).is_some_and(|t| t.len() > 2);
             if needs_title != thread.has_title {
                 if needs_title {
                     thread
@@ -821,6 +935,9 @@ impl Reader {
                 thread.has_title = needs_title;
             }
         }
+        let shift = thread.shift.pixels(lh);
+        gfx::clip_set(850., 190., 946., rows as f32 * lh);
+        let rows = rows + usize::from(shift > 0.);
         thread.prepare(font, rows);
         let mut n = 0;
         'blocks: for (i, b) in thread.blocks.iter().enumerate().skip(thread.first) {
@@ -835,7 +952,7 @@ impl Reader {
                 if n >= rows {
                     break 'blocks;
                 }
-                let y = 190. + n as f32 * lh;
+                let y = 190. + n as f32 * lh - shift;
                 if d > 0. {
                     rect(x - 13., y, 3., lh, 0., [0.26, 0.31, 0.39, 1.])
                 }
@@ -869,8 +986,16 @@ impl Reader {
             }
         }
         if n < rows && !thread.message.is_empty() {
-            label(876., 190. + n as f32 * lh, 26, DIM, false, &thread.message)
+            label(
+                876.,
+                190. + n as f32 * lh - shift,
+                26,
+                DIM,
+                false,
+                &thread.message,
+            )
         }
+        gfx::clip_clear();
         if thread.blocks.len() > 1 {
             let f = thread.first as f32 / (thread.blocks.len() - 1) as f32;
             rect(
@@ -1016,6 +1141,28 @@ mod tests {
         assert_eq!(r.focus, Focus::Tabs(6));
         key(&mut r, Key::Back, 0);
         assert_eq!(r.focus, Focus::Stories)
+    }
+    #[test]
+    fn glide_stays_in_the_target_pane() {
+        let mut r = Reader::empty(std::env::temp_dir().join("hnnative-test-empty"));
+        r.list = vec![Story::default(); 14];
+        assert!(matches!(r.edge_target(500.), Some(Pane::Stories)));
+        assert!(matches!(r.edge_target(1500.), Some(Pane::Comments)));
+        assert!(!r.glide(Pane::Stories, -0.05));
+        assert!(r.glide(Pane::Stories, 0.07));
+        assert!(r.story_shift.0 > 0. && r.story_shift.0 < 1.);
+        let before = r.story_shift.0;
+        r.thread.blocks.push(Block {
+            comment: Comment(0, "user".into(), "body".into()),
+            lines: vec![String::new(); 50],
+        });
+        assert!(r.glide(Pane::Comments, 0.05));
+        assert_eq!(r.story_shift.0, before);
+        assert!(r.thread.shift.0 > 0.);
+        r.glide(Pane::Comments, -0.1);
+        assert_eq!(r.thread.shift.0, 0.);
+        r.show_qr();
+        assert!(r.edge_target(500.).is_none());
     }
     #[test]
     fn density_and_navigation() {

@@ -22,8 +22,6 @@ use std::time::Instant;
 
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
-/// Rows per second at the very edge for the pointer edge glide (0 = off), from the settings.
-pub static EDGE_SPEED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(6);
 /// Items one wheel notch moves.
 pub static WHEEL_ROWS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 
@@ -251,6 +249,7 @@ fn main() {
         let mut input_echo = 3u8;
         let mut pointer_at: Option<(f32, f32)> = None;
         let mut edge_v = edge::Glide::default();
+        let mut last_pane = None;
         let (mut cursor_motion_at, mut cursor_hidden) = (0u32, true);
         let mut remote = remote::Remote::open();
         let mut mods = input::Mods::default();
@@ -339,6 +338,7 @@ fn main() {
                         if foreground {
                             log("lifecycle: background");
                         }
+                        pointer_at = None;
                         foreground = false;
                         FOREGROUND.store(false, std::sync::atomic::Ordering::Relaxed);
                         wl::release();
@@ -371,29 +371,6 @@ fn main() {
                     _ => {}
                 }
             }
-            // Pointer resting at the top / bottom edge steps the list under it, after a short
-            // rest, faster nearer the very edge (plx-native's edge glide, via ytnative).
-            {
-                const V_BAND: f32 = 48.0;
-                let full_screen = false;
-                let v_side =
-                    pointer_at
-                        .filter(|_| !mouse_down && !full_screen)
-                        .and_then(|(_, y)| {
-                            if y < V_BAND {
-                                Some((1i8, y, V_BAND))
-                            } else if y >= 1080.0 - V_BAND {
-                                Some((-1i8, 1080.0 - y, V_BAND))
-                            } else {
-                                None
-                            }
-                        });
-                let speed = EDGE_SPEED.load(std::sync::atomic::Ordering::Relaxed) as f32;
-                let v_side = v_side.filter(|_| speed > 0.0);
-                if let Some(dir) = edge_v.step(v_side, now, speed) {
-                    inputs.extend(input::wheel(dir as i32, tick));
-                }
-            }
             let idle_ms = 5000;
             if !cursor_hidden && !mouse_down && now.wrapping_sub(cursor_motion_at) > idle_ms {
                 hide_cursor();
@@ -417,7 +394,38 @@ fn main() {
                 }
             }
             let changed = app.poll();
-            let present = foreground && (changed || input_echo > 0 || prev == 0 || now < 300);
+            // Drive the same per-frame ramp as ytnative, independently of wheel/key stepping.
+            let side = pointer_at
+                .filter(|_| foreground && !mouse_down)
+                .and_then(|(x, y)| {
+                    let band = 48.;
+                    let pane = app.edge_target(x)?;
+                    if y < band {
+                        Some((pane, -1, y, band))
+                    } else if y >= 1080. - band {
+                        Some((pane, 1, 1080. - y, band))
+                    } else {
+                        None
+                    }
+                });
+            let pane = side.map(|s| s.0);
+            if pane != last_pane {
+                edge_v = edge::Glide::default();
+                last_pane = pane
+            }
+            let motion = edge_v.frame(side.map(|(_, d, y, w)| (d, y, w)), now);
+            let moving = match (pane, motion) {
+                (Some(target), Some((dir, share, seconds))) => {
+                    app.glide(target, dir as f32 * share * seconds)
+                }
+                _ => false,
+            };
+            if moving {
+                cursor_motion_at = now
+            }
+
+            let present =
+                foreground && (moving || changed || input_echo > 0 || prev == 0 || now < 300);
             #[cfg(any(windows, feature = "sim"))]
             let present = present || remote.as_ref().is_some_and(|r| r.shot_pending());
             if present {
