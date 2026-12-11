@@ -1,24 +1,24 @@
 {
   "packages": [
     {
-      "iconUri": "https://raw.githubusercontent.com/danzig666/hnnative/v0.11.1/crates/app/pkg/icon.png",
+      "iconUri": "https://raw.githubusercontent.com/danzig666/hnnative/v0.13.1/crates/app/pkg/icon.png",
       "id": "io.github.danzig666.hnnative",
       "manifest": {
         "appDescription": "A native Hacker News client for LG webOS TVs, made for the Magic Remote: six feeds, threaded comments, local bookmarks and QR links",
-        "iconUri": "https://raw.githubusercontent.com/danzig666/hnnative/v0.11.1/crates/app/pkg/icon.png",
+        "iconUri": "https://raw.githubusercontent.com/danzig666/hnnative/v0.13.1/crates/app/pkg/icon.png",
         "id": "io.github.danzig666.hnnative",
         "ipkHash": {
-          "sha256": "70522e95568816d72e7dbba2051ec4462a6c486cb988d798d241c9eb28e415f8"
+          "sha256": "403d3657c9e28e77f015368bdbe13210cd9a7795e1ee62d82bb5f9b039535f89"
         },
-        "ipkSize": 15073018,
-        "ipkUrl": "https://github.com/danzig666/hnnative/releases/download/v0.11.1/io.github.danzig666.hnnative_0.11.1_arm.ipk",
+        "ipkSize": 15082790,
+        "ipkUrl": "https://github.com/danzig666/hnnative/releases/download/v0.13.1/io.github.danzig666.hnnative_0.13.1_arm.ipk",
         "rootRequired": false,
         "sourceUrl": "https://github.com/danzig666/hnnative",
         "title": "hnnative",
         "type": "native",
-        "version": "0.11.1"
+        "version": "0.13.1"
       },
-      "manifestUrl": "https://github.com/danzig666/hnnative/releases/download/v0.11.1/io.github.danzig666.hnnative.manifest.json",
+      "manifestUrl": "https://github.com/danzig666/hnnative/releases/download/v0.13.1/io.github.danzig666.hnnative.manifest.json",
       "pool": "main",
       "shortDescription": "A native Hacker News client for LG webOS TVs",
       "title": "hnnative"
