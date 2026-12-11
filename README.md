@@ -2,11 +2,9 @@
 
 Read Hacker News on an LG webOS TV. Browse stories on the left, follow the discussion on the right, and press **OK** to read an article full screen. No account or API key is needed.
 
-[Install with Homebrew Channel](#install-with-homebrew-channel) · [Download the ARM IPK](https://github.com/danzig666/hnnative/releases/download/v0.11.1/io.github.danzig666.hnnative_0.11.1_arm.ipk) · [Compare fonts](#compare-fonts) · [Remote controls](#controls)
+[Install with Homebrew Channel](#install-with-homebrew-channel) · [Download the ARM IPK](https://github.com/danzig666/hnnative/releases/download/v0.13.1/io.github.danzig666.hnnative_0.13.1_arm.ipk) · [Compare fonts](#compare-fonts) · [Remote controls](#controls)
 
-**New in [0.11.1](https://github.com/danzig666/hnnative/releases/tag/v0.11.1)** — Press **0**, pick a font and press **OK**. One choice covers stories, comments and Reader Mode. Text and controls use softer greys for OLED screens.
-
-**Development build 0.13.1** — Press **Right** to enter the discussion and **Up** or **Down** to highlight a comment. Links you can open appear in soft blue. A count beside the author shows how many links you can open. Press **OK** to open one link directly or choose from several with **Up**, **Down** and **OK**. **Back** returns to your place.
+**New in [0.13.1](https://github.com/danzig666/hnnative/releases/tag/v0.13.1)** — Press **Right** to enter the discussion and **Up** or **Down** to highlight a comment. Links you can open appear in soft blue. A count beside the author shows how many links you can open. Press **OK** to open one link directly or choose from several with **Up**, **Down** and **OK**. **Back** returns to your place.
 
 Hacker News item links show the referenced post or comment and its replies in Reader Mode. Press **Left** there for the submitted article and other links. External pages use the same text reader. Some sites block access or require JavaScript.
 
@@ -94,7 +92,7 @@ Keep this repository URL for future releases. Each release includes a package ma
 
 For manual installation, download the ARM IPK from the [latest release](https://github.com/danzig666/hnnative/releases/latest) and install it with your webOS package installer.
 
-Version 0.11.1 was installed and launched on an LG C3. Other models have not been verified.
+Version 0.13.1 was installed and launched on an LG C3. Other models have not been verified.
 
 ## Controls
 
