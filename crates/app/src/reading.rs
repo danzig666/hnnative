@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 struct PageView {
+    face: Face,
     source: String,
     title: String,
     post: Option<String>,
@@ -25,8 +26,9 @@ fn domain(url: &str) -> String {
         .unwrap_or_default()
 }
 impl PageView {
-    fn start(url: String, title: String, post: Option<String>) -> Self {
+    fn start(face: Face, url: String, title: String, post: Option<String>) -> Self {
         let mut p = Self {
+            face,
             source: url,
             title,
             post,
@@ -95,14 +97,16 @@ impl PageView {
                         let indent = " ".repeat((raw.len() - raw.trim_start().len()).min(18));
                         let mut line = indent;
                         for word in raw.trim_start().split_inclusive(' ') {
-                            if width(&line, size, false) + width(word, size, false) > w
+                            if self.face.width(&line, size, false)
+                                + self.face.width(word, size, false)
+                                > w
                                 && !line.trim().is_empty()
                             {
                                 add(std::mem::take(&mut line))
                             }
-                            if width(word, size, false) > w {
+                            if self.face.width(word, size, false) > w {
                                 for c in word.chars() {
-                                    if width(&line, size, false) > w - 50. {
+                                    if self.face.width(&line, size, false) > w - 50. {
                                         add(std::mem::take(&mut line))
                                     }
                                     line.push(c)
@@ -120,7 +124,7 @@ impl PageView {
                     } else {
                         body.clone()
                     };
-                    for l in wrap(&text, w, size, kind == Kind::Heading) {
+                    for l in self.face.wrap(&text, w, size, kind == Kind::Heading) {
                         add(l)
                     }
                 }
@@ -242,7 +246,7 @@ impl PageView {
                 Kind::Heading if *b != 0 => (34., ORANGE),
                 _ => (34., WHITE),
             };
-            label(x, y, size, color, *k == Kind::Heading, s);
+            self.face.label(x, y, size, color, *k == Kind::Heading, s);
         }
         gfx::clip_clear();
         rect(32., 1016., 1856., 1., 0., PANEL);
@@ -257,6 +261,7 @@ impl PageView {
                 a.links.len()
             ),
         );
+        label(884., 1031., 24, ORANGE, true, "0   Font");
         label(1190., 1031., 24, WHITE, true, "OK  QR");
         label(1440., 1031., 24, [1., 0.82, 0.23, 1.], true, "A−");
         label(1540., 1031., 24, [0.31, 0.62, 1., 1.], true, "A+");
@@ -280,12 +285,20 @@ fn capacity(font: i32) -> usize {
 
 #[derive(Default)]
 pub(super) struct Reading {
+    face: Face,
     pub(super) press: Option<Instant>,
     stack: Vec<PageView>,
     cache: VecDeque<PageView>,
     links: Option<usize>,
 }
 impl Reading {
+    pub(super) fn set_face(&mut self, face: Face) {
+        self.face = face;
+        for p in self.stack.iter_mut().chain(self.cache.iter_mut()) {
+            p.face = face;
+            p.size = 0;
+        }
+    }
     pub(super) fn can_glide(&self) -> bool {
         self.links.is_none() && self.stack.last().is_some_and(|p| p.article.is_some())
     }
@@ -318,7 +331,7 @@ impl Reading {
             .iter()
             .position(|p| p.source == url)
             .and_then(|i| self.cache.remove(i))
-            .unwrap_or_else(|| PageView::start(url, title, post));
+            .unwrap_or_else(|| PageView::start(self.face, url, title, post));
         if self.stack.len() >= 5 {
             self.stack.remove(1);
         }

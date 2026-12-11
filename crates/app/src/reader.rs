@@ -24,62 +24,76 @@ const DARK: Ink = [0.05, 0.06, 0.08, 1.];
 fn rect(x: f32, y: f32, w: f32, h: f32, r: f32, c: Ink) {
     gfx::draw_rrect(x, y, w, h, r, r, c.as_ptr())
 }
+#[path = "fonts.rs"]
+mod fonts;
+use fonts::Face;
 fn label(x: f32, y: f32, size: i32, c: Ink, b: bool, s: &str) {
-    let t = CString::new(s.replace('\0', "")).unwrap();
-    text::draw_text(
-        t.as_ptr(),
-        x,
-        y,
-        size,
-        c.as_ptr(),
-        0,
-        b as i32,
-        gfx::Zoom::NONE,
-    );
+    Face(0).label(x, y, size, c, b, s)
 }
 fn width(s: &str, size: i32, b: bool) -> f32 {
-    let t = CString::new(s.replace('\0', "")).unwrap();
-    text::text_width(t.as_ptr(), size, b as i32)
-}
-fn wrap(s: &str, w: f32, size: i32, b: bool) -> Vec<String> {
-    let mut lines = vec![];
-    let mut line = String::new();
-    for word in s.split_whitespace() {
-        if !line.is_empty() && width(&format!("{line} {word}"), size, b) > w {
-            lines.push(std::mem::take(&mut line))
-        }
-        if !line.is_empty() {
-            line.push(' ')
-        }
-        if width(word, size, b) > w {
-            for c in word.chars() {
-                if width(&format!("{line}{c}"), size, b) > w {
-                    lines.push(std::mem::take(&mut line))
-                }
-                line.push(c)
-            }
-        } else {
-            line.push_str(word)
-        }
-    }
-    if !line.is_empty() {
-        lines.push(line)
-    }
-    lines
+    Face(0).width(s, size, b)
 }
 fn short(s: &str, w: f32, size: i32, b: bool) -> String {
-    if width(s, size, b) <= w {
-        return s.to_owned();
+    Face(0).short(s, w, size, b)
+}
+impl Face {
+    fn label(self, x: f32, y: f32, size: i32, c: Ink, b: bool, s: &str) {
+        let t = CString::new(s.replace('\0', "")).unwrap();
+        text::draw_text(
+            t.as_ptr(),
+            x,
+            y,
+            size,
+            c.as_ptr(),
+            0,
+            text::family_style(self.0, b, s),
+            gfx::Zoom::NONE,
+        );
     }
-    let mut t = String::new();
-    for c in s.chars() {
-        if width(&format!("{t}{c}…"), size, b) > w {
-            break;
+    fn width(self, s: &str, size: i32, b: bool) -> f32 {
+        let t = CString::new(s.replace('\0', "")).unwrap();
+        text::text_width(t.as_ptr(), size, text::family_style(self.0, b, s))
+    }
+    fn wrap(self, s: &str, w: f32, size: i32, b: bool) -> Vec<String> {
+        let mut lines = vec![];
+        let mut line = String::new();
+        for word in s.split_whitespace() {
+            if !line.is_empty() && self.width(&format!("{line} {word}"), size, b) > w {
+                lines.push(std::mem::take(&mut line))
+            }
+            if !line.is_empty() {
+                line.push(' ')
+            }
+            if self.width(word, size, b) > w {
+                for c in word.chars() {
+                    if self.width(&format!("{line}{c}"), size, b) > w {
+                        lines.push(std::mem::take(&mut line))
+                    }
+                    line.push(c)
+                }
+            } else {
+                line.push_str(word)
+            }
         }
-        t.push(c)
+        if !line.is_empty() {
+            lines.push(line)
+        }
+        lines
     }
-    t.push('…');
-    t
+    fn short(self, s: &str, w: f32, size: i32, b: bool) -> String {
+        if self.width(s, size, b) <= w {
+            return s.to_owned();
+        }
+        let mut t = String::new();
+        for c in s.chars() {
+            if self.width(&format!("{t}{c}…"), size, b) > w {
+                break;
+            }
+            t.push(c)
+        }
+        t.push('…');
+        t
+    }
 }
 fn age(t: u64) -> String {
     let m = SystemTime::now()
@@ -151,18 +165,19 @@ impl Block {
             lines: vec![],
         }
     }
-    fn layout(&mut self, font: i32) {
+    fn layout(&mut self, font: i32, face: Face) {
         if !self.lines.is_empty() {
             return;
         }
         let Comment(depth, name, body) = &self.comment;
         let w = 990. - (*depth).min(6) as f32 * 23.;
         self.lines.push(short(name, w, font - 2, true));
-        self.lines.extend(wrap(body, w, font, false));
+        self.lines.extend(face.wrap(body, w, font, false));
     }
 }
 #[derive(Default)]
 struct Thread {
+    face: Face,
     shift: Offset,
     has_title: bool,
     blocks: Vec<Block>,
@@ -193,7 +208,7 @@ impl Thread {
     fn prepare(&mut self, font: i32, rows: usize) -> usize {
         let mut available = 0;
         for b in self.blocks.iter_mut().skip(self.first) {
-            b.layout(font);
+            b.layout(font, self.face);
             available += b.lines.len();
             if available >= rows + self.offset {
                 break;
@@ -228,7 +243,7 @@ impl Thread {
                     moved -= 1;
                     self.first -= 1;
                     let b = &mut self.blocks[self.first];
-                    b.layout(font);
+                    b.layout(font, self.face);
                     self.offset = b.lines.len() - 1
                 }
             }
@@ -243,7 +258,7 @@ impl Thread {
         }
         if prev > 0 {
             let b = &mut self.blocks[self.first];
-            b.layout(font);
+            b.layout(font, self.face);
             self.offset = self.offset * b.lines.len() / prev;
         }
     }
@@ -281,6 +296,9 @@ impl KeyMotion {
 }
 
 pub struct Reader {
+    face: Face,
+    picker: Option<Face>,
+    font_error: bool,
     scroll_motion: KeyMotion,
     focus_motion: KeyMotion,
     reading: reading::Reading,
@@ -308,6 +326,7 @@ pub struct Reader {
 impl Reader {
     pub fn new(dir: PathBuf) -> Self {
         let mut r = Self::empty(dir);
+        r.apply_face(Face::load(&r.file.with_file_name("font-family")));
         r.select(0);
         r
     }
@@ -318,6 +337,9 @@ impl Reader {
             .and_then(|v| serde_json::from_slice(&v).ok())
             .unwrap_or_default();
         Self {
+            face: Face::default(),
+            picker: None,
+            font_error: false,
             reading: Default::default(),
             scroll_motion: Default::default(),
             focus_motion: Default::default(),
@@ -396,7 +418,10 @@ impl Reader {
         self.ids.clear();
         self.next = 0;
         self.page = None;
-        self.thread = Thread::default();
+        self.thread = Thread {
+            face: self.face,
+            ..Thread::default()
+        };
         self.status.clear();
         if tab == 6 {
             self.list = self.saved.clone();
@@ -424,7 +449,10 @@ impl Reader {
         })
     }
     fn preview(&mut self) {
-        self.thread = Thread::default();
+        self.thread = Thread {
+            face: self.face,
+            ..Thread::default()
+        };
         let Some(s) = self.list.get(self.row) else {
             return;
         };
@@ -565,7 +593,7 @@ impl Reader {
         }
     }
     pub fn edge_target(&self, x: f32) -> Option<Pane> {
-        if self.qr.is_some() || self.reading.press.is_some() {
+        if self.picker.is_some() || self.qr.is_some() || self.reading.press.is_some() {
             return None;
         }
         if self.reading.active() {
@@ -728,6 +756,9 @@ impl Reader {
             }
             return true;
         }
+        if self.font_input(&k) {
+            return true;
+        }
         if self.reading.active() {
             if !matches!(
                 k,
@@ -858,6 +889,10 @@ impl Reader {
         true
     }
     pub fn draw(&mut self) {
+        if let Some(face) = self.picker {
+            self.draw_fonts(face);
+            return;
+        }
         if self.reading.active() {
             self.reading.draw(self.font(), self.scroll_motion.offset);
             self.overlay();
@@ -946,9 +981,9 @@ impl Reader {
                 rect(29., y + h - 4., 785., 1., 0., PANEL)
             }
             let title = self.titles.entry(s.id).or_insert_with(|| {
-                let mut title = wrap(&s.title, TITLE_W, font, true);
+                let mut title = self.face.wrap(&s.title, TITLE_W, font, true);
                 if title.len() > 2 {
-                    title[1] = short(&title[1..].join(" "), TITLE_W, font, true)
+                    title[1] = self.face.short(&title[1..].join(" "), TITLE_W, font, true)
                 }
                 title
             });
@@ -956,7 +991,8 @@ impl Reader {
             let start = y + (h - dy * title.len().min(2) as f32 - meta as f32 - 10.) / 2.;
             for (j, line) in title.iter().take(2).enumerate() {
                 let l = line;
-                label(37., start + j as f32 * dy, font, WHITE, true, &l)
+                self.face
+                    .label(37., start + j as f32 * dy, font, WHITE, true, &l)
             }
             let saved = self.saved.iter().any(|v| v.id == s.id);
             let info = format!(
@@ -1080,7 +1116,7 @@ impl Reader {
                         &caption,
                     );
                 } else {
-                    label(x, y, font, WHITE, false, l)
+                    self.face.label(x, y, font, WHITE, false, l)
                 }
                 n += 1;
             }
@@ -1124,7 +1160,7 @@ impl Reader {
         let pct = format!("{}%", (font * 100 + 14) / 29);
         label(606., 1033., 23, DIM, false, &pct);
         label(
-            905.,
+            863.,
             1030.,
             26,
             WHITE,
@@ -1135,6 +1171,7 @@ impl Reader {
                 "OK  Read    Hold  QR"
             },
         );
+        label(1230., 1030., 26, ORANGE, true, "0   Font");
         let hint = if !self.warning.is_empty() {
             &self.warning
         } else {
@@ -1325,6 +1362,30 @@ mod tests {
         assert_eq!(r.thread.first, 3);
         key(&mut r, Key::Left, 0);
         assert_eq!(r.focus, Focus::Tabs(0));
+    }
+    #[test]
+    fn font_preview_cancel_save_and_recover() {
+        let dir = std::env::temp_dir().join(format!("hn-font-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("font-family");
+        let mut r = Reader::empty(dir.clone());
+        assert!(text::FAMILIES.len() >= 11);
+        key(&mut r, Key::Other, 48);
+        key(&mut r, Key::Up, 0);
+        assert_eq!(r.picker, Some(Face(text::FAMILIES.len() - 1)));
+        assert!(r.edge_target(200.).is_none());
+        key(&mut r, Key::Back, 0);
+        assert!(!file.exists());
+        key(&mut r, Key::Other, 48);
+        key(&mut r, Key::Down, 0);
+        key(&mut r, Key::Ok, 0);
+        assert_eq!(Face::load(&file), Face(1));
+        assert_eq!(r.thread.face, Face(1));
+        assert_eq!(r.size, DEFAULT);
+        std::fs::write(&file, "missing").unwrap();
+        assert_eq!(Face::load(&file), Face(0));
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap()
     }
     #[test]
     fn persisted_size_and_limits() {

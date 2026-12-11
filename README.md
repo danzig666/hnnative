@@ -10,6 +10,22 @@ The app is read-only and needs no account or API key. It uses Rust, SDL2 and Ope
 
 Screenshots from the Windows simulator. Select either image for the full-size view.
 
+## Reading fonts
+
+Press **0** or click **Font** in the footer of the feed or Reader Mode. Use the arrows, wheel or pointer to preview the current headline and a sample paragraph at your reading size. Press **OK** or click a family to save it. **Back** cancels. Keyboard users can also press **F**.
+
+![Previewing PT Serif at 128%](docs/screenshots/fonts.png)
+
+Your choice applies to story titles, comment text and articles. The controls stay in Inter. Font size and family are stored separately on the TV. All 11 families work offline.
+
+| Style | Families |
+| --- | --- |
+| Sans serif | Inter (default), Atkinson Hyperlegible, Lato, PT Sans, Barlow, Alegreya Sans |
+| Serif and slab serif | PT Serif, Crimson Text, Zilla Slab |
+| Monospace | IBM Plex Mono, Space Mono |
+
+The ten additional families come from [Google Fonts](https://github.com/google/fonts/tree/main/ofl). Regular and bold files ship with each family’s [SIL Open Font License notice](crates/app/pkg).
+
 ## Reader Mode
 
 Press **OK** on a story to read it full screen. [dom_smoothie](https://github.com/niklak/dom_smoothie) applies a Rust implementation of Mozilla’s Readability approach to separate the article from surrounding site navigation. The app renders paragraphs, section headings, lists, quotations and code in its own dark theme. Text posts use the Hacker News submission directly.
@@ -20,6 +36,7 @@ Press **OK** on a story to read it full screen. [dom_smoothie](https://github.co
 | --- | --- |
 | Up / Down or wheel | Scroll |
 | Channel up / down | Turn a page |
+| 0 / Font | Preview and choose a reading font |
 | Yellow / Blue | Shrink or enlarge text |
 | Left | Browse article links, then press OK to read one |
 | Right | Return to the Hacker News discussion |
@@ -46,7 +63,7 @@ Keep this repository URL for future releases. Each release includes a package ma
 
 For manual installation, download the ARM IPK from the [latest release](https://github.com/danzig666/hnnative/releases/latest) and install it with your webOS package installer.
 
-Version 0.7.0 was installed and launched on an LG C3. Other models have not been verified.
+Version 0.8.0 was installed and launched on an LG C3. Other models have not been verified.
 
 ## Controls
 
@@ -56,6 +73,7 @@ Version 0.7.0 was installed and launched on an LG C3. Other models have not been
 | Channel up / down or Page Up / Down | Page through stories or jump between top-level comments |
 | Up / Down or wheel | Browse stories or scroll the discussion |
 | Up from the first story | Focus the feeds. Use Left / Right to choose, then OK or Down to enter |
+| 0 / Font | Preview and choose a reading font |
 | Yellow / Blue | Decrease / increase reading size. On a keyboard use − and + or F3 and F4 |
 | OK / Hold OK | Read the story / show its QR code |
 | Back | Dismiss the QR code, return to stories, or exit from the story list |

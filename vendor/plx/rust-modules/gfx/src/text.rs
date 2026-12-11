@@ -373,24 +373,45 @@ static FONTS: [AtomicPtr<TtfFont>; FONT_SLOTS] =
 static FONTS_B: [AtomicPtr<TtfFont>; FONT_SLOTS] =
     [const { AtomicPtr::new(std::ptr::null_mut()) }; FONT_SLOTS];
 
-/// ytnative local change: extra faces (subtitle fonts), chosen by `bold >> 4` (1..=EXTRA_FACES);
-/// the low bit stays "bold". Every cache keys on the whole `bold` int, so faces never mix.
-pub const EXTRA_FACES: usize = 8;
-static FONTS_X: [[AtomicPtr<TtfFont>; FONT_SLOTS]; EXTRA_FACES] =
-    [const { [const { AtomicPtr::new(std::ptr::null_mut()) }; FONT_SLOTS] }; EXTRA_FACES];
+/// hnnative reading families. Inter stays the default for controls and fallback.
+pub const FAMILIES: &[(&str, &str, &str)] = &[
+    ("Inter", "appfont.ttf", "appfont-bold.ttf"),
+    ("Atkinson Hyperlegible", "AtkinsonHyperlegible-Regular.ttf", "AtkinsonHyperlegible-Bold.ttf"),
+    ("Lato", "Lato-Regular.ttf", "Lato-Bold.ttf"),
+    ("PT Sans", "PT_Sans-Web-Regular.ttf", "PT_Sans-Web-Bold.ttf"),
+    ("Barlow", "Barlow-Regular.ttf", "Barlow-Bold.ttf"),
+    ("Alegreya Sans", "AlegreyaSans-Regular.ttf", "AlegreyaSans-Bold.ttf"),
+    ("PT Serif", "PT_Serif-Web-Regular.ttf", "PT_Serif-Web-Bold.ttf"),
+    ("Crimson Text", "CrimsonText-Regular.ttf", "CrimsonText-Bold.ttf"),
+    ("Zilla Slab", "ZillaSlab-Regular.ttf", "ZillaSlab-Bold.ttf"),
+    ("IBM Plex Mono", "IBMPlexMono-Regular.ttf", "IBMPlexMono-Bold.ttf"),
+    ("Space Mono", "SpaceMono-Regular.ttf", "SpaceMono-Bold.ttf"),
+];
+pub const EXTRA_FACES: usize = FAMILIES.len() - 1;
+const CUTS: usize = EXTRA_FACES * 2;
+static FONTS_X: [[AtomicPtr<TtfFont>; FONT_SLOTS]; CUTS] =
+    [const { [const { AtomicPtr::new(std::ptr::null_mut()) }; FONT_SLOTS] }; CUTS];
+static EXTRA_COVERAGE: [std::sync::OnceLock<Option<plx_base::fontcov::Coverage>>; CUTS] =
+    [const { std::sync::OnceLock::new() }; CUTS];
 
-/// File of extra face `n` (1-based) in the app dir.
-fn extra_face_file(n: usize) -> &'static str {
-    match n {
-        1 => "subfont-sans.ttf",
-        2 => "subfont-serif.ttf",
-        3 => "subfont-mono.ttf",
-        4 => "subfont-roboto.ttf",
-        5 => "subfont-sans-regular.ttf",
-        6 => "subfont-serif-regular.ttf",
-        7 => "subfont-mono-regular.ttf",
-        _ => "subfont-roboto-regular.ttf",
+fn extra_face_file(face: usize, bold: bool) -> &'static str {
+    if bold { FAMILIES[face].2 } else { FAMILIES[face].1 }
+}
+
+/// The renderer keys both measured and rendered text on the full style integer.
+/// Preserve Inter's script coverage for lines the chosen family cannot display.
+pub fn family_style(face: usize, bold: bool, s: &str) -> i32 {
+    if face == 0 || face > EXTRA_FACES { return bold as i32; }
+    if !s.is_ascii() {
+        let cov = EXTRA_COVERAGE[2 * (face - 1) + bold as usize].get_or_init(|| {
+            plx_base::fontcov::of_file(&plx_base::paths::in_app_dir(extra_face_file(face, bold))).ok()
+        });
+        if s.chars().any(|c| !c.is_ascii() && !cov.as_ref().is_some_and(|v| v.contains(c as u32))
+            && link_covers(Link::Base, c as u32)) {
+            return bold as i32;
+        }
     }
+    ((face as i32) << 4) | bold as i32
 }
 static mut TEXT_OK: c_int = 0;
 
@@ -924,10 +945,10 @@ unsafe fn font_at(sz: c_int, bold: c_int) -> *mut TtfFont {
     let face = ((bold >> 4) & 0xf) as usize;
     if (1..=EXTRA_FACES).contains(&face) {
         let szi = sz.clamp(8, FONT_SLOTS as c_int - 1) as usize;
-        let slot = &FONTS_X[face - 1][szi];
+        let slot = &FONTS_X[2 * (face - 1) + (bold & 1) as usize][szi];
         let mut f = slot.load(Ordering::Relaxed);
         if f.is_null() {
-            let path = CString::new(plx_base::paths::in_app_dir(extra_face_file(face)).into_os_string().into_encoded_bytes())
+            let path = CString::new(plx_base::paths::in_app_dir(extra_face_file(face, bold & 1 != 0)).into_os_string().into_encoded_bytes())
                 .unwrap_or_default();
             f = TTF_OpenFont(path.as_ptr(), szi as c_int);
             if f.is_null() {
@@ -1197,7 +1218,7 @@ fn link_covers(link: Link, cp: u32) -> bool {
 /// not: the run falls back to the base face and its boxes.
 unsafe fn shaped_face(link: Link, sz: c_int, bold: c_int) -> Option<std::mem::ManuallyDrop<crate::rtl::Face>> {
     let sz = sz.clamp(8, FONT_SLOTS as c_int - 1) as usize;
-    let slot = match (link, bold != 0) {
+    let slot = match (link, bold & 1 != 0) {
         (Link::Hebrew, false) => &FACES_HEBREW[sz],
         (Link::Hebrew, true) => &FACES_HEBREW_B[sz],
         (Link::Arabic, false) => &FACES_ARABIC[sz],
@@ -1207,7 +1228,7 @@ unsafe fn shaped_face(link: Link, sz: c_int, bold: c_int) -> Option<std::mem::Ma
     };
     let mut p = slot.load(Ordering::Relaxed);
     if p.is_null() {
-        p = crate::rtl::Face::open(&shaped_file(link, bold != 0), sz as i32)?.into_raw();
+        p = crate::rtl::Face::open(&shaped_file(link, bold & 1 != 0), sz as i32)?.into_raw();
         slot.store(p, Ordering::Relaxed);
     }
     Some(crate::rtl::Face::borrow_raw(p))
