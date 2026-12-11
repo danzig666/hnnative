@@ -398,7 +398,7 @@ fn main() {
             let side = pointer_at
                 .filter(|_| foreground && !mouse_down)
                 .and_then(|(x, y)| {
-                    let band = 48.;
+                    let band = edge::BAND;
                     let pane = app.edge_target(x)?;
                     if y < band {
                         Some((pane, -1, y, band))

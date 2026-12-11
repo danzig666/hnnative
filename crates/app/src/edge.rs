@@ -7,7 +7,12 @@ pub const DWELL_MS: u32 = 150;
 /// The ease-in to full speed after the dwell.
 pub const RAMP_MS: u32 = 350;
 /// The speed at the band's inner border, as a share of the speed at the very edge.
-pub const MIN_SHARE: f32 = 0.25;
+pub const MIN_SHARE: f32 = 1. / 16.;
+/// Keep targets in the compact toolbar clear of the active edge.
+pub const BAND: f32 = 26.;
+pub const STORY_RATE: f32 = 14.;
+pub const TEXT_RATE: f32 = 24.;
+const FULL_SPEED_ZONE: f32 = 4.;
 
 /// One axis of the glide: which way it runs and since when.
 #[derive(Default)]
@@ -71,8 +76,8 @@ impl Offset {
 
 /// The speed share for a pointer `from_edge` px inside a band `band` px wide.
 pub fn share(from_edge: f32, band: f32) -> f32 {
-    let depth = (1.0 - from_edge.max(0.0) / band).clamp(0.0, 1.0);
-    MIN_SHARE + (1.0 - MIN_SHARE) * depth * depth.sqrt()
+    let depth = ((band - from_edge) / (band - FULL_SPEED_ZONE).max(1.)).clamp(0., 1.);
+    MIN_SHARE + (1.0 - MIN_SHARE) * depth * depth
 }
 
 #[cfg(test)]
@@ -96,6 +101,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn edge_speed_range() {
+        assert_eq!(STORY_RATE * share(BAND, BAND), 0.875);
+        assert_eq!(TEXT_RATE * share(BAND, BAND), 1.5);
+        assert_eq!(STORY_RATE * share(3., BAND), 14.);
+        assert_eq!(TEXT_RATE * share(0., BAND), 24.);
+    }
     #[test]
     fn partial_rows_reverse_and_clamp() {
         let mut p = Offset::default();

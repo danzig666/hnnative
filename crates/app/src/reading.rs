@@ -84,9 +84,9 @@ impl PageView {
             };
             let size = type_size(self.size, kind, self.block);
             let w = if matches!(kind, Kind::Quote | Kind::Bullet | Kind::Code) {
-                1200.
+                1790.
             } else {
-                1250.
+                1840.
             };
             let mut add = |line: String| self.lines.push((self.block, kind, line));
             match kind {
@@ -162,9 +162,9 @@ impl PageView {
         self.prepare(font, rows);
         let Some(a) = &self.article else {
             let wait = self.job.is_some();
-            label(330., 342., 27, ORANGE, true, &domain(&self.source));
+            label(34., 342., 27, ORANGE, true, &domain(&self.source));
             label(
-                330.,
+                34.,
                 402.,
                 42,
                 WHITE,
@@ -176,7 +176,7 @@ impl PageView {
                 },
             );
             label(
-                330.,
+                34.,
                 481.,
                 29,
                 DIM,
@@ -202,22 +202,22 @@ impl PageView {
                 .min(99)
         };
         label(
-            328.,
-            57.,
+            32.,
+            9.,
             26,
             ORANGE,
             true,
             &short(&domain(&a.url), 800., 26, true),
         );
         let meta = format!("{} min read    ·    {pct}%", a.minutes);
-        label(1592. - width(&meta, 24, false), 59., 24, DIM, false, &meta);
-        rect(328., 108., 1264., 4., 2., PANEL);
+        label(1888. - width(&meta, 24, false), 11., 24, DIM, false, &meta);
+        rect(32., 49., 1856., 4., 2., PANEL);
         if pct > 0 {
-            rect(328., 108., 1264. * pct as f32 / 100., 4., 2., ORANGE)
+            rect(32., 49., 1856. * pct as f32 / 100., 4., 2., ORANGE)
         }
         let lh = line_height(font);
         let shift = self.shift.pixels(lh);
-        gfx::clip_set(320., 143., 1280., rows as f32 * lh + 3.);
+        gfx::clip_set(24., 63., 1872., rows as f32 * lh + 3.);
         for (i, (b, k, s)) in self
             .lines
             .iter()
@@ -225,29 +225,29 @@ impl PageView {
             .take(rows + usize::from(shift > 0.))
             .enumerate()
         {
-            let y = 143. + i as f32 * lh - shift;
+            let y = 63. + i as f32 * lh - shift;
             let size = type_size(font, *k, *b);
             let (x, color) = match k {
                 Kind::Quote => {
                     if !s.is_empty() {
-                        rect(333., y, 4., lh, 1., ORANGE)
+                        rect(37., y, 4., lh, 1., ORANGE)
                     }
-                    (360., DIM)
+                    (64., DIM)
                 }
                 Kind::Code if !s.is_empty() => {
-                    rect(328., y, 1264., lh, 0., PANEL);
-                    (350., [0.62, 0.87, 0.81, 1.])
+                    rect(32., y, 1856., lh, 0., PANEL);
+                    (54., [0.62, 0.87, 0.81, 1.])
                 }
-                Kind::Heading if *b != 0 => (330., ORANGE),
-                _ => (330., WHITE),
+                Kind::Heading if *b != 0 => (34., ORANGE),
+                _ => (34., WHITE),
             };
             label(x, y, size, color, *k == Kind::Heading, s);
         }
         gfx::clip_clear();
-        rect(328., 951., 1264., 1., 0., PANEL);
+        rect(32., 1016., 1856., 1., 0., PANEL);
         label(
-            330.,
-            976.,
+            34.,
+            1031.,
             24,
             DIM,
             false,
@@ -256,10 +256,10 @@ impl PageView {
                 a.links.len()
             ),
         );
-        label(1080., 976., 24, WHITE, true, "OK  QR");
-        label(1260., 976., 24, [1., 0.82, 0.23, 1.], true, "A−");
-        label(1330., 976., 24, [0.31, 0.62, 1., 1.], true, "A+");
-        label(1460., 976., 24, DIM, false, "Back");
+        label(1190., 1031., 24, WHITE, true, "OK  QR");
+        label(1440., 1031., 24, [1., 0.82, 0.23, 1.], true, "A−");
+        label(1540., 1031., 24, [0.31, 0.62, 1., 1.], true, "A+");
+        label(1810., 1031., 24, DIM, false, "Back");
     }
 }
 fn type_size(font: i32, k: Kind, idx: usize) -> i32 {
@@ -274,7 +274,7 @@ fn line_height(font: i32) -> f32 {
     (font as f32 * 1.48).ceil()
 }
 fn capacity(font: i32) -> usize {
-    (790. / line_height(font)).floor() as usize
+    (946. / line_height(font)).floor() as usize
 }
 
 #[derive(Default)]
@@ -294,7 +294,7 @@ impl Reading {
         };
         let rows = capacity(font);
         p.prepare(font, rows);
-        p.fill(p.offset + rows + 2);
+        p.fill(p.offset + rows + 3);
         let below = p.lines.len().saturating_sub(p.offset + rows);
         let before = p.shift.0;
         let n = p.shift.advance(delta, p.offset, below);
@@ -344,26 +344,26 @@ impl Reading {
         };
         if let Some(i) = self.links {
             let links = &p.article.as_ref().unwrap().links;
-            label(330., 80., 36, WHITE, true, "Links in this story");
-            let top = i.saturating_sub(6);
-            for (j, (title, url)) in links.iter().enumerate().skip(top).take(7) {
-                let y = 168. + (j - top) as f32 * 110.;
+            label(34., 17., 36, WHITE, true, "Links in this story");
+            let top = i.saturating_sub(8);
+            for (j, (title, url)) in links.iter().enumerate().skip(top).take(9) {
+                let y = 82. + (j - top) as f32 * 102.;
                 if i == j {
-                    rect(304., y, 1312., 104., 15., PANEL)
+                    rect(16., y, 1888., 96., 15., PANEL)
                 }
                 label(
-                    330.,
+                    34.,
                     y + 10.,
                     31,
                     if i == j { ORANGE } else { WHITE },
                     true,
-                    &short(title, 1250., 31, true),
+                    &short(title, 1840., 31, true),
                 );
-                label(330., y + 55., 24, DIM, false, &short(url, 1250., 24, false))
+                label(34., y + 55., 24, DIM, false, &short(url, 1840., 24, false))
             }
             label(
-                330.,
-                972.,
+                34.,
+                1031.,
                 24,
                 DIM,
                 false,
@@ -411,20 +411,20 @@ impl Reader {
             InputKind::Wheel { dy } => key = if dy > 0. { Key::Up } else { Key::Down },
             InputKind::Click { x, y, .. } => {
                 if let Some(idx) = self.reading.links {
-                    if (168.0..938.).contains(&y) {
+                    if (82.0..1000.).contains(&y) {
                         self.reading.links =
-                            Some(idx.saturating_sub(6) + ((y - 168.) / 110.) as usize);
+                            Some(idx.saturating_sub(8) + ((y - 82.) / 102.) as usize);
                         key = Key::Ok
                     } else {
                         key = Key::Back
                     }
-                } else if y > 940. {
+                } else if y > 1016. {
                     match x as i32 {
-                        0..=510 => key = Key::Left,
-                        511..=800 => key = Key::Right,
-                        801..=1240 => key = Key::Ok,
-                        1241..=1320 => code = 488,
-                        1321..=1420 => code = 489,
+                        0..=191 => key = Key::Left,
+                        192..=505 => key = Key::Right,
+                        506..=1385 => key = Key::Ok,
+                        1386..=1510 => code = 488,
+                        1511..=1650 => code = 489,
                         _ => key = Key::Back,
                     }
                 } else {
