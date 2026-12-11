@@ -128,7 +128,7 @@ Bookmarks are local story snapshots in saved.json. The TV uses a writable app da
 
 Open [Build and release webOS](https://github.com/danzig666/hnnative/actions/workflows/webos.yml) and select **Run workflow**. Leave **Publish** unchecked to run the offline tests, compile the ARM IPK, verify its checksum and download the package and Homebrew files as a workflow artifact.
 
-To publish a new version, first update the workspace version, lockfile and appinfo.json on main. Run the workflow from main with **Publish** checked. It creates a GitHub release for that version, attaches the IPK and both JSON files, marks it latest and syncs the repository index. Existing tags and releases are protected. A push alone never publishes anything.
+To publish a new version, first update the workspace version, lockfile and appinfo.json on main. Run the workflow from main with **Publish** checked. Enter one change per line in the optional changelog field. The workflow formats changes as bullets and uses commit subjects since the last release if the field is empty. It creates a GitHub release for that version, attaches the IPK and both JSON files, marks it latest and syncs the repository index. Existing tags and releases are protected. A push alone never publishes anything.
 
 ## Build and test
 

@@ -7,6 +7,10 @@ on:
         description: Publish a new GitHub release and update Homebrew (main only)
         type: boolean
         default: false
+      changes:
+        description: Optional changelog (one change per line, defaults to commit subjects)
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -100,6 +104,29 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Format release changelog
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          CHANGES: ${{ inputs.changes }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh release view --json tagName --jq .tagName)
+          git log --no-merges --format=%s "$previous..$GITHUB_SHA" -- . ':(exclude)repo.json' > "$RUNNER_TEMP/subjects"
+          python3 - "$previous" <<'PY'
+          import os, sys
+          from pathlib import Path
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          raw = os.environ["CHANGES"].strip() or (tmp / "subjects").read_text()
+          items = [line.strip().removeprefix("- ").removeprefix("* ").removeprefix("• ").strip() for line in raw.splitlines()]
+          bullets = [f"- {item}" for item in items if item]
+          if not bullets:
+              bullets = ["- Rebuilt the webOS package."]
+          url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/compare/{sys.argv[1]}...v{os.environ['VERSION']}"
+          notes = ["## What's changed", "", *bullets, "", f"[Full changelog]({url})", ""]
+          (tmp / "notes.md").write_text("\n".join(notes))
+          PY
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: hnnative-${{ needs.build.outputs.version }}
@@ -116,7 +143,7 @@ jobs:
             exit 1
           fi
           gh release create "$tag" dist/*.ipk dist/*.manifest.json dist/repo.json \
-            --draft --target "$GITHUB_SHA" --generate-notes --title "hnnative $VERSION for LG webOS"
+            --draft --target "$GITHUB_SHA" --notes-file "$RUNNER_TEMP/notes.md" --title "hnnative $VERSION for LG webOS"
           gh release edit "$tag" --draft=false --latest
           cp dist/repo.json repo.json
           if ! git diff --quiet -- repo.json; then
