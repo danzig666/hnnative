@@ -8,7 +8,7 @@ Read Hacker News on an LG webOS TV. Browse stories on the left, follow the discu
 
 Hacker News item links show the referenced post or comment and its replies in Reader Mode. Press **Left** there for the submitted article and other links. External pages use the same text reader. Some sites block access or require JavaScript.
 
-## Development build 0.14.0
+## Development build 0.14.1
 
 Press **1** or click **Tools**. The download above still points to the latest public release. These features are on main.
 
@@ -117,7 +117,7 @@ Keep this repository URL for future releases. Each release includes a package ma
 
 For manual installation, download the ARM IPK from the [latest release](https://github.com/danzig666/hnnative/releases/latest) and install it with your webOS package installer.
 
-Version 0.14.0 was installed and launched on an LG C3. Other models have not been verified.
+Version 0.14.1 was installed and launched on an LG C3. Other models have not been verified.
 
 ## Controls
 
@@ -129,7 +129,7 @@ Version 0.14.0 was installed and launched on an LG C3. Other models have not bee
 | Up from the first story | Focus the feeds. Use Left / Right to choose, then OK or Down to enter |
 | 0 / Font | Preview and choose a reading font |
 | Yellow / Blue | Decrease / increase reading size. On a keyboard use − and + or F3 and F4 |
-| OK | Open links in the highlighted comment, or read the story if there are none |
+| OK | Read the selected story in the left pane. In the discussion, open links only when the highlighted comment has them |
 | Hold OK | Show the story QR code |
 | Back | Dismiss the QR code, return to stories, or exit from the story list |
 | Green or S | Save or remove a bookmark |

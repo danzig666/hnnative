@@ -534,6 +534,7 @@ impl Reader {
     }
     pub(super) fn open_article(&mut self) {
         match self.selected_links() {
+            [] if self.focus != Focus::Stories => return,
             [] => (),
             [(_, url)] => return self.reading.push(url.clone(), String::new(), None),
             links => {

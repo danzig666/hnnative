@@ -1516,6 +1516,7 @@ impl Reader {
                 "OK   Select"
             } else {
                 match self.selected_links().len() {
+                    0 if self.focus == Focus::Comments => "Hold OK   QR",
                     0 => "OK  Read    Hold  QR",
                     1 => "OK  Link    Hold  QR",
                     _ => "OK  Links    Hold  QR",
@@ -1649,6 +1650,36 @@ mod tests {
         assert_eq!(r.focus, Focus::Comments);
         r.thread.selected = 0;
         assert!(r.selected_links().is_empty());
+    }
+    #[test]
+    fn ok_on_plain_comment_keeps_discussion_open() {
+        let mut r = Reader::empty(std::env::temp_dir().join("hnnative-test-empty"));
+        r.list.push(Story::default());
+        r.list[0].text = "Original post".into();
+        r.thread.blocks.push(Block::new(Comment::from_html(
+            0,
+            "user".into(),
+            "Plain text",
+        )));
+        r.focus = Focus::Comments;
+        let tap = |r: &mut Reader| {
+            key(r, Key::Ok, 0);
+            r.input(InputKind::Key {
+                key: Key::Ok,
+                edge: Edge::Up,
+                wcode: 0,
+                sym: 0,
+                at_edge: false,
+            });
+        };
+        tap(&mut r);
+        assert!(!r.reading.active());
+        assert!(r.qr.is_none());
+        assert_eq!(r.focus, Focus::Comments);
+        assert_eq!(r.thread.selected, 0);
+        key(&mut r, Key::Left, 0);
+        tap(&mut r);
+        assert!(r.reading.active());
     }
     #[test]
     fn panes_and_qr() {
@@ -1869,6 +1900,7 @@ mod tests {
         let mut post = Story::default();
         post.text = "hello".into();
         r.list.push(post);
+        r.focus = Focus::Stories;
         r.open_article();
         key(&mut r, Key::Other, 48);
         key(&mut r, Key::Up, 0);
