@@ -1,6 +1,6 @@
 # hnnative
 
-Read Hacker News on an LG webOS TV with the Magic Remote. Browse Top, New, Best, Ask, Show and Jobs, open threaded discussions, and save stories on your TV. Move through titles on the left and read their comments on the right. Press OK to show a QR code when you want to open an article on your phone.
+Read Hacker News on an LG webOS TV with the Magic Remote. Browse Top, New, Best, Ask, Show and Jobs, open threaded discussions, and save stories on your TV. Move through titles on the left and read their comments on the right. Press OK to read a story on the TV or hold OK for a QR code.
 
 The app is read-only and needs no account or API key. It uses Rust, SDL2 and OpenGL ES.
 
@@ -10,7 +10,28 @@ The app is read-only and needs no account or API key. It uses Rust, SDL2 and Ope
 
 Screenshots from the Windows simulator. Select either image for the full-size view.
 
+## Reader Mode
+
+Press **OK** on a story to read it full screen. [dom_smoothie](https://github.com/niklak/dom_smoothie) applies a Rust implementation of Mozilla’s Readability approach to separate the article from surrounding site navigation. The app renders paragraphs, section headings, lists, quotations and code in its own dark theme. Text posts use the Hacker News submission directly.
+
+![Reader Mode with a sample text post](docs/screenshots/reader.png)
+
+| While reading | Action |
+| --- | --- |
+| Up / Down or wheel | Scroll |
+| Channel up / down | Turn a page |
+| Yellow / Blue | Shrink or enlarge text |
+| Left | Browse article links, then press OK to read one |
+| Right | Return to the Hacker News discussion |
+| OK | Show the current page’s QR code |
+| Red | Retry or refresh the article |
+| Back | Close the links list, return from a link, or leave Reader Mode |
+
+The reader estimates reading time and progress. It remembers the last three closed articles and their positions in memory until you quit. Opening an external article contacts its publisher directly. The reader does not load embedded images, execute scripts or send login cookies. Extraction is best effort. PDFs, paywalls, pages that depend on JavaScript, and documents over 2 MiB may need the QR fallback.
+
 ## Install with Homebrew Channel
+
+Reader Mode is available in the 0.4.0 development build. The published Homebrew version may have different controls.
 
 1. Open **Homebrew Channel → Settings → Add repository**.
 2. Enter this URL and save it.
@@ -25,7 +46,7 @@ Keep this repository URL for future releases. Each release includes a package ma
 
 For manual installation, download the ARM IPK from the [latest release](https://github.com/danzig666/hnnative/releases/latest) and install it with your webOS package installer.
 
-Version 0.3.0 was installed and launched on an LG C3. Other models have not been verified.
+Version 0.4.0 was installed and launched on an LG C3. Other models have not been verified.
 
 ## Controls
 
@@ -36,7 +57,7 @@ Version 0.3.0 was installed and launched on an LG C3. Other models have not been
 | Up / Down or wheel | Browse stories or scroll the discussion |
 | Up from the first story | Focus the feeds. Use Left / Right to choose, then OK or Down to enter |
 | Yellow / Blue | Decrease / increase reading size. On a keyboard use − and + or F3 and F4 |
-| OK | Show or hide the selected story’s QR code |
+| OK / Hold OK | Read the story / show its QR code |
 | Back | Dismiss the QR code, return to stories, or exit from the story list |
 | Green or S | Save or remove a bookmark |
 | Red or R | Refresh the active feed or discussion |
@@ -68,4 +89,4 @@ The shell, simulator, packaging, vendored plx-native renderer and fonts derive f
 
 [Harmonic](https://github.com/SimonHalvdansson/Harmonic-HN) informed the API design. The [Hacker News API](https://github.com/HackerNews/API) supplies ordered IDs and story data in batches of eight. Algolia supplies discussion trees. When no tree is available the app checks Firebase for up to 24 top-level replies. Counts can differ while indexing catches up.
 
-The client logic is in crates/app/src/news.rs and reader.rs. This independent project is unaffiliated with Hacker News, Y Combinator or LG.
+The client logic is in crates/app/src/news.rs, reader.rs, article.rs and reading.rs. This independent project is unaffiliated with Hacker News, Y Combinator or LG.

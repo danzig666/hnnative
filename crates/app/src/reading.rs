@@ -1,0 +1,444 @@
+use super::*;
+use crate::article::{self, Article, Kind};
+use std::collections::VecDeque;
+use std::time::Instant;
+
+struct PageView {
+    source: String,
+    title: String,
+    post: Option<String>,
+    article: Option<Article>,
+    job: Job<Article>,
+    lines: Vec<(usize, Kind, String)>,
+    block: usize,
+    offset: usize,
+    size: i32,
+}
+fn domain(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .map(|s| s.trim_start_matches("www.").to_owned())
+        })
+        .unwrap_or_default()
+}
+impl PageView {
+    fn start(url: String, title: String, post: Option<String>) -> Self {
+        let mut p = Self {
+            source: url,
+            title,
+            post,
+            article: None,
+            job: None,
+            lines: vec![],
+            block: 0,
+            offset: 0,
+            size: 0,
+        };
+        p.reload();
+        p
+    }
+    fn reload(&mut self) {
+        let (u, t, post) = (self.source.clone(), self.title.clone(), self.post.clone());
+        let (tx, rx) = channel();
+        self.article = None;
+        self.lines.clear();
+        self.block = 0;
+        self.offset = 0;
+        self.job = Some(rx);
+        std::thread::Builder::new()
+            .name("reader".into())
+            .stack_size(4 * 1024 * 1024)
+            .spawn(move || {
+                let _ = tx.send(article::load(&u, &t, post.as_deref()));
+            })
+            .ok();
+    }
+    fn url(&self) -> &str {
+        self.article.as_ref().map_or(&self.source, |a| &a.url)
+    }
+    fn poll(&mut self) -> bool {
+        if let Some(result) = receive(&mut self.job) {
+            match result {
+                Ok(a) => self.article = Some(a),
+                Err(_) => crate::log("reader: no readable article"),
+            }
+            return true;
+        }
+        false
+    }
+    fn fill(&mut self, limit: usize) {
+        let Some(a) = self.article.as_ref() else {
+            return;
+        };
+        while self.lines.len() < limit && self.block <= a.parts.len() {
+            let (kind, body) = if self.block == 0 {
+                (Kind::Heading, &a.title)
+            } else {
+                let (k, s) = &a.parts[self.block - 1];
+                (*k, s)
+            };
+            let size = type_size(self.size, kind, self.block);
+            let w = if matches!(kind, Kind::Quote | Kind::Bullet | Kind::Code) {
+                1200.
+            } else {
+                1250.
+            };
+            let mut add = |line: String| self.lines.push((self.block, kind, line));
+            match kind {
+                Kind::Code => {
+                    for raw in body.lines() {
+                        let indent = " ".repeat((raw.len() - raw.trim_start().len()).min(18));
+                        let mut line = indent;
+                        for word in raw.trim_start().split_inclusive(' ') {
+                            if width(&line, size, false) + width(word, size, false) > w
+                                && !line.trim().is_empty()
+                            {
+                                add(std::mem::take(&mut line))
+                            }
+                            if width(word, size, false) > w {
+                                for c in word.chars() {
+                                    if width(&line, size, false) > w - 50. {
+                                        add(std::mem::take(&mut line))
+                                    }
+                                    line.push(c)
+                                }
+                            } else {
+                                line.push_str(word)
+                            }
+                        }
+                        add(line)
+                    }
+                }
+                _ => {
+                    let text = if kind == Kind::Bullet {
+                        format!("•  {body}")
+                    } else {
+                        body.clone()
+                    };
+                    for l in wrap(&text, w, size, kind == Kind::Heading) {
+                        add(l)
+                    }
+                }
+            }
+            if kind != Kind::Bullet {
+                add(String::new())
+            }
+            self.block += 1
+        }
+    }
+    fn prepare(&mut self, font: i32, rows: usize) {
+        if self.size != font {
+            let anchor = self.lines.get(self.offset).map_or(0, |l| l.0);
+            self.size = font;
+            self.lines.clear();
+            self.block = 0;
+            self.offset = 0;
+            if self.article.is_some() {
+                while self.block < anchor {
+                    self.fill(self.lines.len() + 1)
+                }
+                self.offset = self.lines.len()
+            }
+        }
+        self.fill(self.offset + rows + 1);
+        self.offset = self.offset.min(self.lines.len().saturating_sub(rows));
+    }
+    fn scroll(&mut self, font: i32, delta: isize) {
+        let rows = capacity(font);
+        self.prepare(font, rows);
+        let target = self.offset.saturating_add_signed(delta);
+        self.fill(target + rows + 1);
+        self.offset = target.min(self.lines.len().saturating_sub(rows));
+    }
+    fn draw(&mut self, font: i32) {
+        let rows = capacity(font);
+        self.prepare(font, rows);
+        let Some(a) = &self.article else {
+            let wait = self.job.is_some();
+            label(330., 342., 27, ORANGE, true, &domain(&self.source));
+            label(
+                330.,
+                402.,
+                42,
+                WHITE,
+                true,
+                if wait {
+                    "Finding the story…"
+                } else {
+                    "No readable article found"
+                },
+            );
+            label(
+                330.,
+                481.,
+                29,
+                DIM,
+                false,
+                if wait {
+                    "Back to cancel"
+                } else {
+                    "OK   Show QR code      Red   Retry      Right   Comments      Back   Return"
+                },
+            );
+            return;
+        };
+        let total = a.parts.len() + 1;
+        let end = self.offset + rows >= self.lines.len() && self.block >= total;
+        let pct = if end {
+            100
+        } else {
+            let (idx, _, _) = &self.lines[self.offset];
+            let first = self.lines.partition_point(|l| l.0 < *idx);
+            let last = self.lines.partition_point(|l| l.0 <= *idx);
+            (((*idx as f32 + (self.offset - first) as f32 / (last - first) as f32) * 100.
+                / total as f32) as usize)
+                .min(99)
+        };
+        label(
+            328.,
+            57.,
+            26,
+            ORANGE,
+            true,
+            &short(&domain(&a.url), 800., 26, true),
+        );
+        let meta = format!("{} min read    ·    {pct}%", a.minutes);
+        label(1592. - width(&meta, 24, false), 59., 24, DIM, false, &meta);
+        rect(328., 108., 1264., 4., 2., PANEL);
+        if pct > 0 {
+            rect(328., 108., 1264. * pct as f32 / 100., 4., 2., ORANGE)
+        }
+        let lh = line_height(font);
+        for (i, (b, k, s)) in self.lines.iter().skip(self.offset).take(rows).enumerate() {
+            let y = 143. + i as f32 * lh;
+            let size = type_size(font, *k, *b);
+            let (x, color) = match k {
+                Kind::Quote => {
+                    if !s.is_empty() {
+                        rect(333., y, 4., lh, 1., ORANGE)
+                    }
+                    (360., DIM)
+                }
+                Kind::Code if !s.is_empty() => {
+                    rect(328., y, 1264., lh, 0., PANEL);
+                    (350., [0.62, 0.87, 0.81, 1.])
+                }
+                Kind::Heading if *b != 0 => (330., ORANGE),
+                _ => (330., WHITE),
+            };
+            label(x, y, size, color, *k == Kind::Heading, s);
+        }
+        rect(328., 951., 1264., 1., 0., PANEL);
+        label(
+            330.,
+            976.,
+            24,
+            DIM,
+            false,
+            &format!(
+                "←  Links ({})      →  Comments      CH  Page",
+                a.links.len()
+            ),
+        );
+        label(1080., 976., 24, WHITE, true, "OK  QR");
+        label(1260., 976., 24, [1., 0.82, 0.23, 1.], true, "A−");
+        label(1330., 976., 24, [0.31, 0.62, 1., 1.], true, "A+");
+        label(1460., 976., 24, DIM, false, "Back");
+    }
+}
+fn type_size(font: i32, k: Kind, idx: usize) -> i32 {
+    match k {
+        Kind::Heading if idx == 0 => font + 6,
+        Kind::Heading => font + 2,
+        Kind::Code => font - 3,
+        _ => font,
+    }
+}
+fn line_height(font: i32) -> f32 {
+    (font as f32 * 1.48).ceil()
+}
+fn capacity(font: i32) -> usize {
+    (790. / line_height(font)).floor() as usize
+}
+
+#[derive(Default)]
+pub(super) struct Reading {
+    pub(super) press: Option<Instant>,
+    stack: Vec<PageView>,
+    cache: VecDeque<PageView>,
+    links: Option<usize>,
+}
+impl Reading {
+    pub(super) fn active(&self) -> bool {
+        !self.stack.is_empty()
+    }
+    pub(super) fn url(&self) -> Option<&str> {
+        self.stack.last().map(PageView::url)
+    }
+    pub(super) fn poll(&mut self) -> bool {
+        self.stack.last_mut().is_some_and(PageView::poll)
+    }
+    fn push(&mut self, url: String, title: String, post: Option<String>) {
+        let p = self
+            .cache
+            .iter()
+            .position(|p| p.source == url)
+            .and_then(|i| self.cache.remove(i))
+            .unwrap_or_else(|| PageView::start(url, title, post));
+        if self.stack.len() >= 5 {
+            self.stack.remove(1);
+        }
+        self.stack.push(p);
+        self.links = None;
+    }
+    fn pop(&mut self) {
+        self.links = None;
+        if let Some(p) = self.stack.pop() {
+            if p.article.is_some() {
+                self.cache.push_front(p);
+                self.cache.truncate(3)
+            }
+        }
+    }
+    fn close(&mut self) {
+        while self.active() {
+            self.pop()
+        }
+    }
+    pub(super) fn draw(&mut self, font: i32) {
+        let Some(p) = self.stack.last_mut() else {
+            return;
+        };
+        if let Some(i) = self.links {
+            let links = &p.article.as_ref().unwrap().links;
+            label(330., 80., 36, WHITE, true, "Links in this story");
+            let top = i.saturating_sub(6);
+            for (j, (title, url)) in links.iter().enumerate().skip(top).take(7) {
+                let y = 168. + (j - top) as f32 * 110.;
+                if i == j {
+                    rect(304., y, 1312., 104., 15., PANEL)
+                }
+                label(
+                    330.,
+                    y + 10.,
+                    31,
+                    if i == j { ORANGE } else { WHITE },
+                    true,
+                    &short(title, 1250., 31, true),
+                );
+                label(330., y + 55., 24, DIM, false, &short(url, 1250., 24, false))
+            }
+            label(
+                330.,
+                972.,
+                24,
+                DIM,
+                false,
+                if links.is_empty() {
+                    "No links in this story. Back to return."
+                } else {
+                    "OK  Read link       Back  Return"
+                },
+            );
+        } else {
+            p.draw(font)
+        }
+    }
+}
+impl Reader {
+    pub(super) fn open_article(&mut self) {
+        if let Some(s) = self.list.get(self.row) {
+            self.reading.push(
+                s.link(),
+                s.title.clone(),
+                s.url.is_empty().then(|| s.text.clone()),
+            )
+        }
+    }
+    pub(super) fn read_input(&mut self, k: InputKind<u32>) {
+        let font = self.font();
+        let mut key = Key::Other;
+        let mut code = 0;
+        let mut sym = 0;
+        match k {
+            InputKind::Key {
+                key: k,
+                edge: Edge::Down | Edge::Repeat,
+                wcode,
+                sym: s,
+                ..
+            } => {
+                if matches!(s, 0) && wcode == 0 && k == Key::Other {
+                    return;
+                }
+                key = k;
+                code = wcode;
+                sym = s;
+            }
+            InputKind::Wheel { dy } => key = if dy > 0. { Key::Up } else { Key::Down },
+            InputKind::Click { x, y, .. } => {
+                if let Some(idx) = self.reading.links {
+                    if (168.0..938.).contains(&y) {
+                        self.reading.links =
+                            Some(idx.saturating_sub(6) + ((y - 168.) / 110.) as usize);
+                        key = Key::Ok
+                    } else {
+                        key = Key::Back
+                    }
+                } else if y > 940. {
+                    match x as i32 {
+                        0..=510 => key = Key::Left,
+                        511..=800 => key = Key::Right,
+                        801..=1240 => key = Key::Ok,
+                        1241..=1320 => code = 488,
+                        1321..=1420 => code = 489,
+                        _ => key = Key::Back,
+                    }
+                } else {
+                    key = if y < 530. { Key::Up } else { Key::Down }
+                }
+            }
+            _ => return,
+        }
+        let p = self.reading.stack.last_mut().unwrap();
+        if let Some(i) = self.reading.links {
+            let links = &p.article.as_ref().unwrap().links;
+            match key {
+                Key::Back | Key::Right => self.reading.links = None,
+                Key::Up => self.reading.links = Some(i.saturating_sub(1)),
+                Key::Down => self.reading.links = Some((i + 1).min(links.len().saturating_sub(1))),
+                Key::Ok => {
+                    if let Some((_, url)) = links.get(i) {
+                        let url = url.clone();
+                        self.reading.push(url, String::new(), None)
+                    } else {
+                        self.reading.links = None
+                    }
+                }
+                _ => (),
+            }
+            return;
+        }
+        match key {
+            Key::Back => self.reading.pop(),
+            Key::Right => {
+                self.reading.close();
+                self.focus = Focus::Comments
+            }
+            Key::Left if p.article.is_some() => self.reading.links = Some(0),
+            Key::Up => p.scroll(font, -3),
+            Key::Down => p.scroll(font, 3),
+            Key::Ok => self.show_qr(),
+            _ if matches!(code, 405 | 488) || matches!(sym, 45 | 0x4000003c) => self.resize(-1),
+            _ if matches!(code, 406 | 489) || matches!(sym, 43 | 61 | 0x4000003d) => self.resize(1),
+            _ if matches!(code, 403 | 486) || sym == 114 => p.reload(),
+            _ => {
+                if let Some(dir) = plx_ui::consts::page_dir(sym, code) {
+                    p.scroll(font, dir as isize * (capacity(font) - 1) as isize)
+                }
+            }
+        }
+    }
+}

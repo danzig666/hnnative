@@ -4,6 +4,7 @@
 //! `app/run.rs` (GPL-3.0-or-later): SDL + GLES2 window, Magic Remote
 //! pointer, wheel and edge glide.
 
+mod article;
 mod edge;
 mod input;
 mod news;

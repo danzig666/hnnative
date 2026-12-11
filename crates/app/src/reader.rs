@@ -230,7 +230,10 @@ impl Thread {
         }
     }
 }
+#[path = "reading.rs"]
+mod reading;
 pub struct Reader {
+    reading: reading::Reading,
     client: reqwest::blocking::Client,
     file: PathBuf,
     saved: Vec<Story>,
@@ -262,6 +265,7 @@ impl Reader {
             .and_then(|v| serde_json::from_slice(&v).ok())
             .unwrap_or_default();
         Self {
+            reading: Default::default(),
             client: news::client(),
             file,
             saved,
@@ -374,7 +378,16 @@ impl Reader {
         self.thread.due = Some(std::time::Instant::now() + std::time::Duration::from_millis(280));
     }
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.reading.poll();
+        if self
+            .reading
+            .press
+            .is_some_and(|p| p.elapsed().as_millis() >= 650)
+        {
+            self.reading.press = None;
+            self.show_qr();
+            changed = true
+        }
         if let Some(result) = receive(&mut self.page) {
             changed = true;
             match result {
@@ -507,7 +520,8 @@ impl Reader {
     }
     fn show_qr(&mut self) {
         if let Some(s) = self.list.get(self.row) {
-            self.qr = QrCode::new(s.link()).ok();
+            let link = s.link();
+            self.qr = QrCode::new(self.reading.url().unwrap_or(&link)).ok();
             if self.qr.is_none() {
                 self.warning = "Link too long for QR".into()
             }
@@ -535,6 +549,45 @@ impl Reader {
                 self.qr = None
             }
             return true;
+        }
+        if self.reading.active() {
+            if !matches!(
+                k,
+                InputKind::Key {
+                    edge: Edge::Repeat,
+                    key: Key::Ok | Key::Other | Key::Left | Key::Right | Key::Back,
+                    ..
+                }
+            ) {
+                self.read_input(k)
+            }
+            return true;
+        }
+        if matches!(
+            k,
+            InputKind::Key {
+                key: Key::Ok,
+                edge: Edge::Up,
+                ..
+            }
+        ) {
+            if let Some(t) = self.reading.press.take() {
+                if t.elapsed().as_millis() >= 650 {
+                    self.show_qr()
+                } else {
+                    self.open_article()
+                }
+            }
+            return true;
+        }
+        if matches!(
+            k,
+            InputKind::Key {
+                edge: Edge::Down,
+                ..
+            }
+        ) {
+            self.reading.press = None
         }
         match k {
             InputKind::Key {
@@ -574,7 +627,7 @@ impl Reader {
                             self.select(i)
                         }
                     } else {
-                        self.show_qr()
+                        self.reading.press = Some(std::time::Instant::now())
                     }
                 }
                 _ if matches!(wcode, 404 | 487) || matches!(sym, 115 | 0x4000003b) => self.save(),
@@ -597,7 +650,8 @@ impl Reader {
                         316..=535 => self.save(),
                         536..=730 => self.resize(-1),
                         731..=940 => self.resize(1),
-                        941..=1210 => self.show_qr(),
+                        941..=1090 => self.open_article(),
+                        1091..=1280 => self.show_qr(),
                         _ => (),
                     }
                 } else if y < 121. && (490.0..1820.0).contains(&x) {
@@ -626,6 +680,11 @@ impl Reader {
         true
     }
     pub fn draw(&mut self) {
+        if self.reading.active() {
+            self.reading.draw(self.font());
+            self.overlay();
+            return;
+        }
         rect(98., 53., 54., 54., 12., ORANGE);
         label(111., 56., 37, WHITE, true, "H");
         label(168., 55., 38, WHITE, true, "hnnative");
@@ -848,7 +907,7 @@ impl Reader {
             if matches!(self.focus, Focus::Tabs(_)) {
                 "OK   Select"
             } else {
-                "OK   QR code"
+                "OK  Read    Hold  QR"
             },
         );
         let hint = if !self.warning.is_empty() {
@@ -861,10 +920,20 @@ impl Reader {
             }
         };
         label(1816. - width(hint, 25, false), 982., 25, DIM, false, hint);
+        self.overlay()
+    }
+    fn overlay(&self) {
+        let current = self.list.get(self.row);
         if let Some(q) = &self.qr {
             rect(0., 0., 1920., 1080., 0., [0., 0., 0., 0.82]);
             rect(625., 205., 670., 670., 28., PANEL);
-            let domain = current.map(Story::domain).unwrap_or_default();
+            let domain = self
+                .reading
+                .url()
+                .and_then(|u| reqwest::Url::parse(u).ok())
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .or_else(|| current.map(Story::domain))
+                .unwrap_or_default();
             let domain = short(&domain, 590., 31, true);
             label(
                 960. - width(&domain, 31, true) / 2.,
@@ -933,6 +1002,8 @@ mod tests {
         key(&mut r, Key::Right, 0);
         assert_eq!(r.focus, Focus::Comments);
         key(&mut r, Key::Ok, 0);
+        r.reading.press = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        r.poll();
         assert!(r.qr.is_some());
         key(&mut r, Key::Back, 0);
         assert!(r.qr.is_none());

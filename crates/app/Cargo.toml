@@ -30,6 +30,9 @@ serde.workspace = true
 reqwest.workspace = true
 qrcode = {version="0.14",default-features=false}
 html-escape="0.2"
+dom_smoothie = "0.18.2"
+dom_query = "0.28"
+encoding_rs = "0.8"
 
 # Simulator only: PNG screenshots (same crate/version the vendored gfx layer decodes with).
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
