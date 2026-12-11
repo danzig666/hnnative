@@ -152,7 +152,6 @@ impl Block {
         let w = 902. - (*depth).min(6) as f32 * 23.;
         self.lines.push(short(name, w, font - 2, true));
         self.lines.extend(wrap(body, w, font, false));
-        self.lines.push(String::new());
     }
 }
 #[derive(Default)]
@@ -166,6 +165,22 @@ struct Thread {
     job: Job<Vec<Comment>>,
 }
 impl Thread {
+    // Move by conversation, skipping replies nested under the current root.
+    fn jump(&mut self, forward: bool) {
+        let next = if forward {
+            (self.first + 1..self.blocks.len()).find(|&i| self.blocks[i].comment.0 == 0)
+        } else {
+            (0..self.first)
+                .rev()
+                .find(|&i| self.blocks[i].comment.0 == 0)
+                .or(Some(0))
+        };
+        if let Some(i) = next {
+            self.first = i;
+            self.offset = 0
+        }
+    }
+
     fn prepare(&mut self, font: i32, rows: usize) -> usize {
         let mut available = 0;
         for b in self.blocks.iter_mut().skip(self.first) {
@@ -226,6 +241,7 @@ pub struct Reader {
     row: usize,
     top: usize,
     focus: Focus,
+    recent: std::collections::VecDeque<(usize, Thread)>,
     thread: Thread,
     page: Job<Page>,
     status: String,
@@ -256,6 +272,7 @@ impl Reader {
             row: 0,
             top: 0,
             focus: Focus::Stories,
+            recent: Default::default(),
             thread: Thread::default(),
             page: None,
             status: String::new(),
@@ -268,13 +285,13 @@ impl Reader {
         SIZES[self.size]
     }
     fn row_count(&self) -> usize {
-        (730. / (self.font() as f32 * 3.75 + 22.)).floor() as usize
+        [8, 8, 7, 6, 5, 5, 4][self.size]
     }
     fn line_height(&self) -> f32 {
-        (self.font() as f32 * 1.35).ceil()
+        (self.font() as f32 * 1.24).ceil()
     }
     fn visible(&self) -> usize {
-        (670. / self.line_height()).floor() as usize
+        (735. / self.line_height()).floor() as usize
     }
     fn align(&mut self) {
         self.top = self
@@ -286,7 +303,11 @@ impl Reader {
     fn resize(&mut self, delta: isize) {
         self.size = self.size.saturating_add_signed(delta).min(SIZES.len() - 1);
         self.align();
-        self.thread.resize(self.font());
+        let font = self.font();
+        self.thread.resize(font);
+        for (_, thread) in &mut self.recent {
+            thread.resize(font)
+        }
         self.warning.clear();
         if atomic_write(
             &self.file.with_file_name("font-size"),
@@ -305,6 +326,7 @@ impl Reader {
         self.top = 0;
         self.focus = Focus::Stories;
         self.qr = None;
+        self.recent.clear();
         self.list.clear();
         self.ids.clear();
         self.next = 0;
@@ -425,9 +447,28 @@ impl Reader {
             return;
         }
         if i != self.row {
+            // Only retain completed threads. Dropping a pending receiver discards stale results.
+            let old = std::mem::take(&mut self.thread);
+            let cached = self
+                .recent
+                .iter()
+                .position(|(row, _)| *row == i)
+                .and_then(|pos| self.recent.remove(pos));
+            if old.job.is_none()
+                && old.due.is_none()
+                && old.message.is_empty()
+                && !old.blocks.is_empty()
+            {
+                self.recent.push_front((self.row, old));
+                self.recent.truncate(4);
+            }
             self.row = i;
             self.align();
-            self.preview()
+            if let Some((_, thread)) = cached {
+                self.thread = thread
+            } else {
+                self.preview()
+            }
         }
         if self.row + 4 >= self.list.len() && self.next < self.ids.len() && self.page.is_none() {
             self.more()
@@ -451,6 +492,17 @@ impl Reader {
                     .min(self.list.len().saturating_sub(1)),
             ),
             Focus::Comments => self.thread.scroll(dir, self.font(), self.visible()),
+        }
+    }
+    fn page_by(&mut self, dir: isize) {
+        match self.focus {
+            Focus::Stories => self.choose(
+                self.row
+                    .saturating_add_signed(dir * self.row_count() as isize)
+                    .min(self.list.len().saturating_sub(1)),
+            ),
+            Focus::Comments => self.thread.jump(dir > 0),
+            Focus::Tabs(_) => (),
         }
     }
     fn show_qr(&mut self) {
@@ -497,12 +549,17 @@ impl Reader {
                 sym,
                 ..
             } => match key {
+                _ if plx_ui::consts::page_dir(sym, wcode).is_some() => {
+                    self.page_by(plx_ui::consts::page_dir(sym, wcode).unwrap() as isize)
+                }
                 Key::Up => self.step(-1),
                 Key::Down => self.step(1),
                 Key::Left | Key::Right => match self.focus {
                     Focus::Tabs(i) => {
                         self.focus = Focus::Tabs((i + if key == Key::Left { 6 } else { 1 }) % 7)
                     }
+                    Focus::Stories if key == Key::Left => self.focus = Focus::Tabs(self.tab),
+                    Focus::Comments if key == Key::Right => self.thread.jump(true),
                     _ if key == Key::Left => self.focus = Focus::Stories,
                     _ if !self.list.is_empty() => self.focus = Focus::Comments,
                     _ => (),
@@ -543,13 +600,13 @@ impl Reader {
                         941..=1210 => self.show_qr(),
                         _ => (),
                     }
-                } else if y < 145. && (490.0..1820.0).contains(&x) {
+                } else if y < 121. && (490.0..1820.0).contains(&x) {
                     self.select(((x - 490.) / 190.) as usize)
-                } else if x < 830. && y < 205. {
+                } else if x < 830. && y < 171. {
                     self.focus = Focus::Tabs(self.tab)
-                } else if x < 830. && (205.0..935.0).contains(&y) {
+                } else if x < 830. && (171.0..949.0).contains(&y) {
                     self.focus = Focus::Stories;
-                    self.choose(self.top + ((y - 205.) * self.row_count() as f32 / 730.) as usize)
+                    self.choose(self.top + ((y - 171.) * self.row_count() as f32 / 778.) as usize)
                 } else if x >= 830. && !self.list.is_empty() {
                     if self.focus == Focus::Comments {
                         self.step(if y < 530. { -1 } else { 1 })
@@ -560,18 +617,18 @@ impl Reader {
             InputKind::Pointer { x, y, .. }
                 if self.focus == Focus::Stories
                     && (98.0..815.0).contains(&x)
-                    && (205.0..935.0).contains(&y) =>
+                    && (171.0..949.0).contains(&y) =>
             {
-                self.choose(self.top + ((y - 205.) * self.row_count() as f32 / 730.) as usize)
+                self.choose(self.top + ((y - 171.) * self.row_count() as f32 / 778.) as usize)
             }
             _ => (),
         }
         true
     }
     pub fn draw(&mut self) {
-        rect(98., 57., 62., 62., 14., ORANGE);
-        label(113., 61., 42, WHITE, true, "H");
-        label(178., 60., 42, WHITE, true, "hnnative");
+        rect(98., 53., 54., 54., 12., ORANGE);
+        label(111., 56., 37, WHITE, true, "H");
+        label(168., 55., 38, WHITE, true, "hnnative");
         for (i, name) in FEEDS.iter().enumerate() {
             let x = 490. + 190. * i as f32;
             let active = self.tab == i;
@@ -579,16 +636,16 @@ impl Reader {
             if focus || active {
                 rect(
                     x + 12.,
-                    57.,
+                    53.,
                     166.,
-                    62.,
-                    31.,
+                    54.,
+                    27.,
                     if focus { WHITE } else { ORANGE },
                 )
             }
             label(
                 x + 95. - width(name, 29, true) / 2.,
-                69.,
+                62.,
                 29,
                 if active || focus { DARK } else { DIM },
                 true,
@@ -596,17 +653,17 @@ impl Reader {
             );
         }
         let font = self.font();
-        let meta = (font - 5).clamp(20, 30);
+        let meta = (font - 7).clamp(19, 28);
         let left = self.focus == Focus::Stories;
         let right = self.focus == Focus::Comments;
         let count = self.row_count();
-        let h = 730. / count as f32;
+        let h = 778. / count as f32;
         let rows = self.visible();
         let lh = self.line_height();
         let current = self.list.get(self.row);
         let marked = current.is_some_and(|s| self.saved.iter().any(|v| v.id == s.id));
         let active = if left { ORANGE } else { DIM };
-        label(104., 153., 25, active, true, "STORIES");
+        label(104., 128., 23, active, true, "STORIES");
         let pos = if self.status.is_empty() {
             format!(
                 "{}  /  {}",
@@ -620,9 +677,9 @@ impl Reader {
         } else {
             self.status.clone()
         };
-        label(806. - width(&pos, 23, false), 155., 23, DIM, false, &pos);
+        label(806. - width(&pos, 23, false), 128., 23, DIM, false, &pos);
         for (i, s) in self.list.iter().enumerate().skip(self.top).take(count) {
-            let y = 205. + (i - self.top) as f32 * h;
+            let y = 171. + (i - self.top) as f32 * h;
             let selected = self.row == i;
             if selected {
                 rect(
@@ -638,8 +695,8 @@ impl Reader {
                 rect(113., y + h - 4., 682., 1., 0., PANEL)
             }
             let title = wrap(&s.title, 660., font, true);
-            let dy = (font as f32 * 1.22).ceil();
-            let start = y + (h - dy * title.len().min(2) as f32 - meta as f32 - 14.) / 2.;
+            let dy = (font as f32 * 1.16).ceil();
+            let start = y + (h - dy * title.len().min(2) as f32 - meta as f32 - 10.) / 2.;
             for (j, line) in title.iter().take(2).enumerate() {
                 let l = if j == 1 && title.len() > 2 {
                     short(&title[1..].join(" "), 660., font, true)
@@ -648,8 +705,10 @@ impl Reader {
                 };
                 label(123., start + j as f32 * dy, font, WHITE, true, &l)
             }
+            let saved = self.saved.iter().any(|v| v.id == s.id);
             let info = format!(
-                "{} pts   •   {} replies   •   {}   •   {}",
+                "{}{} pts  ·  {} replies  ·  {}  ·  {}",
+                if saved { "★  " } else { "" },
                 s.score,
                 s.descendants,
                 age(s.time),
@@ -657,30 +716,30 @@ impl Reader {
             );
             label(
                 123.,
-                start + dy * title.len().min(2) as f32 + 5.,
+                start + dy * title.len().min(2) as f32 + 1.,
                 meta,
                 if selected { ORANGE } else { DIM },
                 false,
                 &short(&info, 660., meta, false),
             )
         }
-        rect(843., 150., 978., 785., 20., PANEL);
+        rect(843., 124., 978., 820., 19., PANEL);
         if right {
-            rect(843., 174., 5., 737., 2., ORANGE)
+            rect(843., 144., 5., 780., 2., ORANGE)
         }
         label(
-            874.,
-            169.,
-            25,
+            870.,
+            137.,
+            23,
             if right { ORANGE } else { DIM },
             true,
             "DISCUSSION",
         );
         if let Some(s) = current {
             let by = format!("{}   •   {} ago", s.by, age(s.time));
-            label(1789. - width(&by, 24, false), 170., 24, DIM, false, &by);
+            label(1789. - width(&by, 24, false), 137., 24, DIM, false, &by);
         }
-        rect(874., 216., 915., 1., 0., [0.2, 0.23, 0.28, 1.]);
+        rect(870., 178., 919., 1., 0., [0.2, 0.23, 0.28, 1.]);
         let thread = &mut self.thread;
         if let Some(s) = current {
             let needs_title = wrap(&s.title, 660., font, true).len() > 2;
@@ -717,29 +776,47 @@ impl Reader {
                 if n >= rows {
                     break 'blocks;
                 }
-                let y = 235. + n as f32 * lh;
+                let y = 190. + n as f32 * lh;
                 if d > 0. {
                     rect(x - 13., y, 3., lh, 0., [0.26, 0.31, 0.39, 1.])
                 }
-                label(
-                    x,
-                    y,
-                    if j == 0 { font - 2 } else { font },
-                    if j == 0 { ORANGE } else { WHITE },
-                    j == 0,
-                    l,
-                );
+                if j == 0 {
+                    let size = (font - 5).max(19);
+                    let author = current.is_some_and(|s| !s.by.is_empty() && s.by == b.comment.1);
+                    let caption = if author {
+                        format!("{l}  ·  OP")
+                    } else {
+                        l.to_owned()
+                    };
+                    if n > 0 {
+                        rect(x, y + 1., 1778. - x, 1., 0., [0.17, 0.2, 0.25, 1.])
+                    }
+                    label(
+                        x,
+                        y + 5.,
+                        size,
+                        if author {
+                            [0.43, 0.86, 0.78, 1.]
+                        } else {
+                            ORANGE
+                        },
+                        true,
+                        &caption,
+                    );
+                } else {
+                    label(x, y, font, WHITE, false, l)
+                }
                 n += 1;
             }
         }
         if n < rows && !thread.message.is_empty() {
-            label(876., 235. + n as f32 * lh, 26, DIM, false, &thread.message)
+            label(876., 190. + n as f32 * lh, 26, DIM, false, &thread.message)
         }
         if thread.blocks.len() > 1 {
             let f = thread.first as f32 / (thread.blocks.len() - 1) as f32;
             rect(
                 1805.,
-                235. + f * 624.,
+                190. + f * 689.,
                 4.,
                 46.,
                 2.,
@@ -779,8 +856,8 @@ impl Reader {
         } else {
             match self.focus {
                 Focus::Tabs(_) => "Left / Right   Choose feed",
-                Focus::Stories => "↑  Feeds at top      →  Comments",
-                Focus::Comments => "←  Stories      ↑ ↓  Scroll",
+                Focus::Stories => "←  Feeds     CH  Page     →  Comments",
+                Focus::Comments => "←  Stories     CH  Threads     →  Next",
             }
         };
         label(1816. - width(hint, 25, false), 982., 25, DIM, false, hint);
@@ -868,6 +945,33 @@ mod tests {
         assert_eq!(r.focus, Focus::Tabs(6));
         key(&mut r, Key::Back, 0);
         assert_eq!(r.focus, Focus::Stories)
+    }
+    #[test]
+    fn density_and_navigation() {
+        let mut r = Reader::empty(std::env::temp_dir().join("hnnative-test-empty"));
+        assert_eq!(r.row_count(), 7);
+        assert_eq!(r.visible(), 20);
+        r.list = vec![Story::default(); 16];
+        for depth in [0, 1, 2, 0, 1, 0] {
+            r.thread
+                .blocks
+                .push(Block::new(Comment(depth, "user".into(), "reply".into())))
+        }
+        key(&mut r, Key::Right, 0);
+        key(&mut r, Key::Right, 0);
+        assert_eq!(r.thread.first, 3);
+        key(&mut r, Key::Other, 301);
+        assert_eq!(r.thread.first, 5);
+        key(&mut r, Key::Other, 300);
+        assert_eq!(r.thread.first, 3);
+        key(&mut r, Key::Left, 0);
+        key(&mut r, Key::Other, 301);
+        assert_eq!(r.row, 7);
+        key(&mut r, Key::Other, 300);
+        assert_eq!(r.row, 0);
+        assert_eq!(r.thread.first, 3);
+        key(&mut r, Key::Left, 0);
+        assert_eq!(r.focus, Focus::Tabs(0));
     }
     #[test]
     fn persisted_size_and_limits() {

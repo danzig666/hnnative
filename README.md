@@ -6,7 +6,7 @@ The app is read-only and needs no account or API key. It uses Rust, SDL2 and Ope
 
 | Story feed | Threaded discussion |
 | --- | --- |
-| [![Top stories and automatic discussion preview](docs/screenshots/feed.png)](docs/screenshots/feed.png) | [![Comments pane with larger text](docs/screenshots/thread.png)](docs/screenshots/thread.png) |
+| [![Top stories and automatic discussion preview](docs/screenshots/feed.png)](docs/screenshots/feed.png) | [![Jumping to another top-level comment](docs/screenshots/thread.png)](docs/screenshots/thread.png) |
 
 Screenshots from the Windows simulator. Select either image for the full-size view.
 
@@ -25,13 +25,14 @@ Keep this repository URL for future releases. Each release includes a package ma
 
 For manual installation, download the ARM IPK from the [latest release](https://github.com/danzig666/hnnative/releases/latest) and install it with your webOS package installer.
 
-Version 0.2.0 was installed and launched on an LG C3. Other models have not been verified.
+Version 0.3.0 was installed and launched on an LG C3. Other models have not been verified.
 
 ## Controls
 
 | Remote | Action |
 | --- | --- |
-| Left / Right | Focus stories / comments |
+| Left / Right | Switch panes. Press Left again from stories for the feeds or Right again from comments for the next top-level comment |
+| Channel up / down or Page Up / Down | Page through stories or jump between top-level comments |
 | Up / Down or wheel | Browse stories or scroll the discussion |
 | Up from the first story | Focus the feeds. Use Left / Right to choose, then OK or Down to enter |
 | Yellow / Blue | Decrease / increase reading size. On a keyboard use − and + or F3 and F4 |
@@ -40,7 +41,7 @@ Version 0.2.0 was installed and launched on an LG C3. Other models have not been
 | Green or S | Save or remove a bookmark |
 | Red or R | Refresh the active feed or discussion |
 
-Comments load automatically after you pause on a title. The orange indicator marks the active pane. A long headline appears in full above the discussion. You can also click a tab, a story, the discussion or the footer controls with the Magic Remote.
+At 100% text size the reader fits seven stories and up to 20 lines of discussion. Comments load automatically after you pause on a title. Return to one of the last four loaded discussions in the same feed to resume reading where you left off. Refreshing the feed or changing feeds clears those positions. A star marks bookmarks, and OP identifies replies from the person who submitted the story. The orange indicator marks the active pane. A long headline appears in full above the discussion. You can also click a tab, a story, the discussion or the footer controls with the Magic Remote.
 
 Choose from seven text sizes (76% to 166%). The app saves the setting immediately alongside your local bookmarks and restores it at launch. QR codes always start hidden.
 
