@@ -157,7 +157,7 @@ impl PageView {
         self.fill(target + rows + 1);
         self.offset = target.min(self.lines.len().saturating_sub(rows));
     }
-    fn draw(&mut self, font: i32) {
+    fn draw(&mut self, font: i32, motion: f32) {
         let rows = capacity(font);
         self.prepare(font, rows);
         let Some(a) = &self.article else {
@@ -216,12 +216,13 @@ impl PageView {
             rect(32., 49., 1856. * pct as f32 / 100., 4., 2., ORANGE)
         }
         let lh = line_height(font);
-        let shift = self.shift.pixels(lh);
+        let top = self.offset as f32 + self.shift.0 + motion;
+        let shift = Offset(top.fract()).pixels(lh);
         gfx::clip_set(24., 63., 1872., rows as f32 * lh + 3.);
         for (i, (b, k, s)) in self
             .lines
             .iter()
-            .skip(self.offset)
+            .skip(top.floor() as usize)
             .take(rows + usize::from(shift > 0.))
             .enumerate()
         {
@@ -338,7 +339,7 @@ impl Reading {
             self.pop()
         }
     }
-    pub(super) fn draw(&mut self, font: i32) {
+    pub(super) fn draw(&mut self, font: i32, motion: f32) {
         let Some(p) = self.stack.last_mut() else {
             return;
         };
@@ -374,7 +375,7 @@ impl Reading {
                 },
             );
         } else {
-            p.draw(font)
+            p.draw(font, motion)
         }
     }
 }
@@ -459,8 +460,13 @@ impl Reader {
                 self.focus = Focus::Comments
             }
             Key::Left if p.article.is_some() => self.reading.links = Some(0),
-            Key::Up => p.scroll(font, -3),
-            Key::Down => p.scroll(font, 3),
+            Key::Up | Key::Down => {
+                let old = p.offset as f32 + p.shift.0;
+                p.scroll(font, if key == Key::Up { -3 } else { 3 });
+                if matches!(k, InputKind::Key { .. }) {
+                    self.scroll_motion.retarget(p.offset as f32 - old);
+                }
+            }
             Key::Ok => self.show_qr(),
             _ if matches!(code, 405 | 488) || matches!(sym, 45 | 0x4000003c) => self.resize(-1),
             _ if matches!(code, 406 | 489) || matches!(sym, 43 | 61 | 0x4000003d) => self.resize(1),

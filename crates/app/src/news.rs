@@ -79,7 +79,7 @@ fn flatten(node: Node, depth: usize, out: &mut Vec<Comment>) {
 }
 pub fn client() -> Client {
     Client::builder()
-        .user_agent("hnnative/0.6 (webOS)")
+        .user_agent("hnnative/0.7 (webOS)")
         .timeout(Duration::from_secs(12))
         .build()
         .unwrap()

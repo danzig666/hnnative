@@ -201,20 +201,18 @@ impl Thread {
         }
         available.saturating_sub(self.offset)
     }
-    fn scroll(&mut self, dir: isize, font: i32, rows: usize) {
-        self.shift.0 = 0.;
-        self.lines_by(dir * 3, font, rows)
-    }
-    fn lines_by(&mut self, dir: isize, font: i32, rows: usize) {
+    fn lines_by(&mut self, dir: isize, font: i32, rows: usize) -> isize {
+        let mut moved = 0;
         if dir == 0 {
-            return;
+            return 0;
         }
         if self.blocks.is_empty() {
-            return;
+            return 0;
         }
         if dir > 0 {
             let available = self.prepare(font, rows + dir as usize);
             for _ in 0..available.saturating_sub(rows).min(dir as usize) {
+                moved += 1;
                 self.offset += 1;
                 if self.offset == self.blocks[self.first].lines.len() {
                     self.first += 1;
@@ -224,8 +222,10 @@ impl Thread {
         } else {
             for _ in 0..dir.unsigned_abs() {
                 if self.offset > 0 {
+                    moved -= 1;
                     self.offset -= 1
                 } else if self.first > 0 {
+                    moved -= 1;
                     self.first -= 1;
                     let b = &mut self.blocks[self.first];
                     b.layout(font);
@@ -233,6 +233,7 @@ impl Thread {
                 }
             }
         }
+        moved
     }
     fn resize(&mut self, font: i32) {
         self.shift.0 = 0.;
@@ -249,7 +250,39 @@ impl Thread {
 }
 #[path = "reading.rs"]
 mod reading;
+// Keep navigation synchronous. Only the displayed position trails the target,
+// so a repeat or reversal can start from the last frame without queuing steps.
+#[derive(Default)]
+struct KeyMotion {
+    start: Option<std::time::Instant>,
+    from: f32,
+    offset: f32,
+}
+impl KeyMotion {
+    fn retarget(&mut self, distance: f32) {
+        if distance == 0. {
+            return;
+        }
+        self.offset -= distance;
+        self.from = self.offset;
+        self.start = Some(std::time::Instant::now());
+    }
+    fn tick(&mut self, now: std::time::Instant) -> bool {
+        let Some(start) = self.start else {
+            return false;
+        };
+        let t = (now.duration_since(start).as_secs_f32() / 0.120).min(1.);
+        self.offset = self.from * (1. - t) * (1. - t);
+        if t >= 1. {
+            self.start = None;
+        }
+        true
+    }
+}
+
 pub struct Reader {
+    scroll_motion: KeyMotion,
+    focus_motion: KeyMotion,
     reading: reading::Reading,
     client: reqwest::blocking::Client,
     file: PathBuf,
@@ -286,6 +319,8 @@ impl Reader {
             .unwrap_or_default();
         Self {
             reading: Default::default(),
+            scroll_motion: Default::default(),
+            focus_motion: Default::default(),
             client: news::client(),
             file,
             saved,
@@ -404,7 +439,9 @@ impl Reader {
         self.thread.due = Some(std::time::Instant::now() + std::time::Duration::from_millis(280));
     }
     pub fn poll(&mut self) -> bool {
-        let mut changed = self.reading.poll();
+        let now = std::time::Instant::now();
+        let mut changed =
+            self.reading.poll() | self.scroll_motion.tick(now) | self.focus_motion.tick(now);
         if self
             .reading
             .press
@@ -602,7 +639,7 @@ impl Reader {
             }
         }
     }
-    fn step(&mut self, dir: isize) {
+    fn step(&mut self, dir: isize, animate: bool) {
         match self.focus {
             Focus::Tabs(i) => {
                 if dir > 0 {
@@ -614,12 +651,26 @@ impl Reader {
                 }
             }
             Focus::Stories if dir < 0 && self.row == 0 => self.focus = Focus::Tabs(self.tab),
-            Focus::Stories => self.choose(
-                self.row
-                    .saturating_add_signed(dir)
-                    .min(self.list.len().saturating_sub(1)),
-            ),
-            Focus::Comments => self.thread.scroll(dir, self.font(), self.visible()),
+            Focus::Stories => {
+                let old = self.row;
+                let top = self.top as f32 + self.story_shift.0;
+                self.choose(
+                    self.row
+                        .saturating_add_signed(dir)
+                        .min(self.list.len().saturating_sub(1)),
+                );
+                if animate {
+                    self.focus_motion.retarget(self.row as f32 - old as f32);
+                    self.scroll_motion.retarget(self.top as f32 - top);
+                }
+            }
+            Focus::Comments => {
+                let before = std::mem::take(&mut self.thread.shift).0;
+                let moved = self.thread.lines_by(dir * 3, self.font(), self.visible());
+                if animate {
+                    self.scroll_motion.retarget(moved as f32 - before);
+                }
+            }
         }
     }
     fn page_by(&mut self, dir: isize) {
@@ -651,6 +702,18 @@ impl Reader {
         }
     }
     pub fn input(&mut self, k: InputKind<u32>) -> bool {
+        match k {
+            InputKind::Key {
+                key: Key::Up | Key::Down,
+                ..
+            }
+            | InputKind::Key { edge: Edge::Up, .. }
+            | InputKind::PointerHidden => (),
+            _ => {
+                self.scroll_motion = KeyMotion::default();
+                self.focus_motion = KeyMotion::default();
+            }
+        }
         if self.qr.is_some() {
             if matches!(
                 k,
@@ -720,8 +783,8 @@ impl Reader {
                 _ if plx_ui::consts::page_dir(sym, wcode).is_some() => {
                     self.page_by(plx_ui::consts::page_dir(sym, wcode).unwrap() as isize)
                 }
-                Key::Up => self.step(-1),
-                Key::Down => self.step(1),
+                Key::Up => self.step(-1, true),
+                Key::Down => self.step(1, true),
                 Key::Left | Key::Right => match self.focus {
                     Focus::Tabs(i) => {
                         self.focus = Focus::Tabs((i + if key == Key::Left { 6 } else { 1 }) % 7)
@@ -757,7 +820,7 @@ impl Reader {
                 }
                 _ => (),
             },
-            InputKind::Wheel { dy } => self.step(if dy > 0. { -1 } else { 1 }),
+            InputKind::Wheel { dy } => self.step(if dy > 0. { -1 } else { 1 }, false),
             InputKind::Click { x, y, .. } => {
                 if y > 1016. {
                     match x as i32 {
@@ -778,7 +841,7 @@ impl Reader {
                     self.hover(y)
                 } else if x >= DIVIDE && !self.list.is_empty() {
                     if self.focus == Focus::Comments {
-                        self.step(if y < 530. { -1 } else { 1 })
+                        self.step(if y < 530. { -1 } else { 1 }, false)
                     }
                     self.focus = Focus::Comments;
                 }
@@ -796,7 +859,7 @@ impl Reader {
     }
     pub fn draw(&mut self) {
         if self.reading.active() {
-            self.reading.draw(self.font());
+            self.reading.draw(self.font(), self.scroll_motion.offset);
             self.overlay();
             return;
         }
@@ -853,27 +916,33 @@ impl Reader {
         };
         label(818. - width(&pos, 23, false), 76., 23, DIM, false, &pos);
         gfx::clip_set(12., STORIES_Y, 820., STORIES_H);
-        let dy_story = self.story_shift.pixels(h);
+        let top = self.top as f32
+            + self.story_shift.0
+            + if left { self.scroll_motion.offset } else { 0. };
+        let first = top.floor() as usize;
+        let dy_story = Offset(top.fract()).pixels(h);
+        if self.row < self.list.len() {
+            let y = STORIES_Y + ((self.row as f32 + self.focus_motion.offset - top) * h).round();
+            rect(
+                16.,
+                y,
+                812.,
+                h - 6.,
+                15.,
+                if left { [0.19, 0.15, 0.135, 1.] } else { PANEL },
+            );
+            rect(16., y + 12., 5., h - 30., 2., active)
+        }
         for (i, s) in self
             .list
             .iter()
             .enumerate()
-            .skip(self.top)
+            .skip(first)
             .take(count + usize::from(dy_story > 0.))
         {
-            let y = STORIES_Y + (i - self.top) as f32 * h - dy_story;
+            let y = STORIES_Y + (i - first) as f32 * h - dy_story;
             let selected = self.row == i;
-            if selected {
-                rect(
-                    16.,
-                    y,
-                    812.,
-                    h - 6.,
-                    15.,
-                    if left { [0.19, 0.15, 0.135, 1.] } else { PANEL },
-                );
-                rect(16., y + 12., 5., h - 30., 2., active)
-            } else {
+            if !selected {
                 rect(29., y + h - 4., 785., 1., 0., PANEL)
             }
             let title = self.titles.entry(s.id).or_insert_with(|| {
@@ -947,19 +1016,38 @@ impl Reader {
                 thread.has_title = needs_title;
             }
         }
-        let shift = thread.shift.pixels(lh);
+        // Look back across already laid-out comments when the animation
+        // starts above the new logical anchor.
+        let mut first = thread.first;
+        let mut line = thread.offset as f32
+            + thread.shift.0
+            + if right { self.scroll_motion.offset } else { 0. };
+        while line < 0. && first > 0 {
+            first -= 1;
+            line += thread.blocks[first].lines.len() as f32;
+        }
+        thread.prepare(
+            font,
+            rows + 1 + (line as usize).saturating_sub(thread.offset),
+        );
+        while first < thread.blocks.len() && line >= thread.blocks[first].lines.len() as f32 {
+            line -= thread.blocks[first].lines.len() as f32;
+            first += 1;
+        }
+        let skip = line.floor() as usize;
+        let shift = Offset(line.fract()).pixels(lh);
         gfx::clip_set(850., COMMENTS_Y, 1031., rows as f32 * lh);
         let rows = rows + usize::from(shift > 0.);
-        thread.prepare(font, rows);
+
         let mut n = 0;
-        'blocks: for (i, b) in thread.blocks.iter().enumerate().skip(thread.first) {
+        'blocks: for (i, b) in thread.blocks.iter().enumerate().skip(first) {
             let d = b.comment.0.min(6) as f32;
             let x = 870. + d * 23.;
-            for (j, l) in
-                b.lines
-                    .iter()
-                    .enumerate()
-                    .skip(if i == thread.first { thread.offset } else { 0 })
+            for (j, l) in b
+                .lines
+                .iter()
+                .enumerate()
+                .skip(if i == first { skip } else { 0 })
             {
                 if n >= rows {
                     break 'blocks;
@@ -1175,6 +1263,41 @@ mod tests {
         assert_eq!(r.thread.shift.0, 0.);
         r.show_qr();
         assert!(r.edge_target(500.).is_none());
+    }
+    #[test]
+    fn fast_keys_retarget_and_settle() {
+        let mut r = Reader::empty(std::env::temp_dir().join("hnnative-test-empty"));
+        r.list = vec![Story::default(); 16];
+        r.row = 7;
+        key(&mut r, Key::Down, 0);
+        assert_eq!((r.row, r.top), (8, 1));
+        assert_eq!(r.scroll_motion.offset, -1.);
+        let start = r.scroll_motion.start.unwrap();
+        r.scroll_motion
+            .tick(start + std::time::Duration::from_millis(60));
+        assert!((r.scroll_motion.offset + 0.25).abs() < 0.001);
+        key(&mut r, Key::Down, 0);
+        assert!((r.scroll_motion.offset + 1.25).abs() < 0.001);
+        key(&mut r, Key::Up, 0);
+        assert_eq!(r.row, 8);
+        key(&mut r, Key::Right, 0);
+        assert_eq!(r.scroll_motion.offset, 0.);
+        r.thread.blocks = (0..15)
+            .map(|_| Block {
+                comment: Comment(0, "user".into(), "body".into()),
+                lines: vec![String::new(); 2],
+            })
+            .collect();
+        key(&mut r, Key::Down, 0);
+        assert_eq!((r.thread.first, r.thread.offset), (1, 1));
+        assert_eq!(r.scroll_motion.offset, -3.);
+        let end = r.scroll_motion.start.unwrap() + std::time::Duration::from_millis(121);
+        assert!(r.scroll_motion.tick(end));
+        assert_eq!(r.scroll_motion.offset, 0.);
+        assert!(!r.scroll_motion.tick(end));
+        key(&mut r, Key::Up, 0);
+        assert_eq!((r.thread.first, r.thread.offset), (0, 0));
+        assert_eq!(r.scroll_motion.offset, 3.);
     }
     #[test]
     fn density_and_navigation() {
