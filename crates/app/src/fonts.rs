@@ -36,13 +36,6 @@ impl Pane {
             Pane::Article => "reader",
         }
     }
-    fn title(self) -> &'static str {
-        match self {
-            Pane::Stories => "Story list",
-            Pane::Comments => "Comments",
-            Pane::Article => "Reader Mode",
-        }
-    }
 }
 impl Style {
     pub(super) fn load(dir: &std::path::Path) -> [Self; 3] {
@@ -57,22 +50,30 @@ impl Style {
                 .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         };
         let saved = read(dir.join("reading-styles.json"));
-        Pane::ALL.map(|pane| {
-            let Some(v) = saved
+        // Import per-view preferences from 0.9 and 0.10, using the story list
+        // as the source of the shared reading font.
+        let previous = |pane: Pane| {
+            saved
                 .as_ref()
                 .and_then(|v| v.get(pane.key()))
                 .cloned()
                 .or_else(|| read(dir.join(format!("font-{}.json", pane.key()))))
-            else {
-                return legacy;
-            };
-            let face = text::FAMILIES
-                .iter()
-                .position(|f| Some(f.0) == v["family"].as_str())
-                .map(Face)
-                .unwrap_or(legacy.face);
-            let size = v["size"]
-                .as_u64()
+        };
+        let stories = previous(Pane::Stories);
+        let family = saved
+            .as_ref()
+            .and_then(|v| v["family"].as_str())
+            .or_else(|| stories.as_ref().and_then(|v| v["family"].as_str()));
+        let face = text::FAMILIES
+            .iter()
+            .position(|f| Some(f.0) == family)
+            .map(Face)
+            .unwrap_or(legacy.face);
+        Pane::ALL.map(|pane| {
+            let size = saved
+                .as_ref()
+                .and_then(|v| v["sizes"][pane.key()].as_u64())
+                .or_else(|| previous(pane).and_then(|v| v["size"].as_u64()))
                 .filter(|n| *n < SIZES.len() as u64)
                 .map(|n| n as usize)
                 .unwrap_or(legacy.size);
@@ -119,17 +120,7 @@ impl Reader {
         };
         let mut choice = style.face;
         let mut accept = false;
-        let mut all = false;
         match *k {
-            InputKind::Key {
-                edge: Edge::Down,
-                sym,
-                wcode,
-                ..
-            } if matches!(wcode, 404 | 487) || matches!(sym, 115 | 0x4000003b) => {
-                all = true;
-                accept = true;
-            }
             InputKind::Key {
                 edge: Edge::Down,
                 sym,
@@ -182,11 +173,7 @@ impl Reader {
                     if (1530.0..1660.).contains(&x) {
                         style = style.resized(1);
                     }
-                    if (754.0..1000.).contains(&x) {
-                        accept = true
-                    }
-                    if (1000.0..1400.).contains(&x) {
-                        all = true;
+                    if (754.0..1080.).contains(&x) {
                         accept = true;
                     }
                     if (1660.0..1848.).contains(&x) {
@@ -199,31 +186,23 @@ impl Reader {
         }
         style.face = choice;
         self.picker = Some(style);
-        if accept && self.save_style(style, all) {
+        if accept && self.save_style(style) {
             self.picker = None;
         }
         true
     }
-    pub(super) fn save_style(&mut self, style: Style, all: bool) -> bool {
+    pub(super) fn save_style(&mut self, style: Style) -> bool {
         let active = self.active_pane();
         let mut next = self.styles;
-        if all {
-            let resized = style.size != self.style(active).size;
-            for entry in &mut next {
-                entry.face = style.face;
-                if resized {
-                    entry.size = style.size;
-                }
-            }
-        } else {
-            next[active as usize] = style;
+        for entry in &mut next {
+            entry.face = style.face;
         }
-        // One atomic replacement prevents a failed write from changing only some views.
-        let mut data = serde_json::json!({});
+        next[active as usize].size = style.size;
+        let mut sizes = serde_json::json!({});
         for pane in Pane::ALL {
-            let entry = next[pane as usize];
-            data[pane.key()] = serde_json::json!({"family":entry.face.name(),"size":entry.size});
+            sizes[pane.key()] = next[pane as usize].size.into();
         }
+        let data = serde_json::json!({"family":style.face.name(),"sizes":sizes});
         if atomic_write(
             &self.file.with_file_name("reading-styles.json"),
             data.to_string().as_bytes(),
@@ -266,7 +245,7 @@ impl Reader {
     pub(super) fn draw_fonts(&self, style: Style) {
         let choice = style.face;
         let pane = self.active_pane();
-        label(84., 55., 43, WHITE, true, pane.title());
+        label(84., 55., 43, WHITE, true, "Reading font");
         label(
             555.,
             73.,
@@ -340,7 +319,16 @@ impl Reader {
             false,
             "Aa  Il1  O0  0123456789  Éőű",
         );
-        if self.font_error {
+        if !self.font_error {
+            label(
+                758.,
+                825.,
+                24,
+                DIM,
+                false,
+                "One font for stories, comments and Reader Mode.",
+            );
+        } else {
             label(
                 758.,
                 831.,
@@ -350,16 +338,8 @@ impl Reader {
                 "Could not save this font. Try again or press Back.",
             )
         }
-        rect(754., 884., 232., 76., 16., ORANGE);
-        label(780., 902., 28, DARK, true, "OK   Apply");
-        rect(1006., 884., 380., 76., 16., [0.09, 0.22, 0.17, 1.]);
-        rect(1026., 913., 18., 18., 9., [0.25, 0.82, 0.53, 1.]);
-        let action = if style.size == self.style(pane).size {
-            "Font for all views"
-        } else {
-            "Font + size for all"
-        };
-        label(1060., 903., 26, WHITE, true, action);
+        rect(754., 884., 320., 76., 16., ORANGE);
+        label(795., 902., 28, DARK, true, "OK   Use font");
         rect(1420., 913., 18., 18., 9., [1., 0.82, 0.23, 1.]);
         label(1450., 902., 28, WHITE, true, "A−");
         rect(1540., 913., 18., 18., 9., [0.31, 0.62, 1., 1.]);

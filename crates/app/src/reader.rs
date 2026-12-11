@@ -398,7 +398,7 @@ impl Reader {
     }
     fn resize(&mut self, delta: isize) {
         let style = self.style(self.active_pane()).resized(delta);
-        self.save_style(style, false);
+        self.save_style(style);
     }
     fn select(&mut self, tab: usize) {
         self.tab = tab;
@@ -1389,7 +1389,7 @@ mod tests {
             Reader::empty(dir.clone()).style(Pane::Stories).face,
             Face(1)
         );
-        assert_eq!(r.thread.face, Face(0));
+        assert_eq!(r.thread.face, Face(1));
         assert_eq!(r.style(Pane::Stories).size, DEFAULT);
         std::fs::write(&file, "missing").unwrap();
         assert_eq!(
@@ -1400,7 +1400,7 @@ mod tests {
         std::fs::remove_dir(dir).unwrap()
     }
     #[test]
-    fn migrate_and_persist_independent_styles() {
+    fn shared_font_with_independent_sizes() {
         let dir = std::env::temp_dir().join(format!("hn-styles-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("font-family"), "Lato").unwrap();
@@ -1436,30 +1436,15 @@ mod tests {
         key(&mut r, Key::Other, 489);
         key(&mut r, Key::Other, 489);
         let restored = Reader::empty(dir.clone());
-        assert_eq!(
-            restored.styles,
-            [
-                Style {
-                    face: Face(2),
-                    size: 2
-                },
-                Style {
-                    face: Face(3),
-                    size: 4
-                },
-                Style {
-                    face: Face(1),
-                    size: 5
-                }
-            ]
-        );
+        assert_eq!(restored.styles.map(|s| s.face), [Face(2); 3]);
+        assert_eq!(restored.styles.map(|s| s.size), [2, 4, 5]);
         for name in ["font-family", "font-size", "reading-styles.json"] {
             std::fs::remove_file(dir.join(name)).unwrap();
         }
         std::fs::remove_dir(dir).unwrap()
     }
     #[test]
-    fn green_applies_across_views_and_preserves_sizes_unless_resized() {
+    fn migrate_mixed_fonts_and_change_every_view_from_comments() {
         let dir = std::env::temp_dir().join(format!("hn-all-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         for (name, size) in [("stories", 1), ("comments", 3), ("reader", 4)] {
@@ -1469,32 +1454,20 @@ mod tests {
             )
             .unwrap();
         }
+        let file = dir.join("reading-styles.json");
+        assert_eq!(Reader::empty(dir.clone()).styles.map(|s| s.size), [1, 3, 4]);
+        std::fs::write(&file, r#"{"stories":{"family":"Lato","size":1},"comments":{"family":"PT Serif","size":3},"reader":{"family":"Space Mono","size":4}}"#).unwrap();
         let mut r = Reader::empty(dir.clone());
+        assert_eq!(r.styles.map(|s| s.face), [Face(2); 3]);
         r.focus = Focus::Comments;
         key(&mut r, Key::Other, 48);
         key(&mut r, Key::Down, 0);
-        key(&mut r, Key::Other, 487);
-        assert!(r.picker.is_none());
-        let mut r = Reader::empty(dir.clone());
-        assert_eq!(r.styles.map(|s| s.size), [1, 3, 4]);
-        assert_eq!(r.styles.map(|s| s.face), [Face(3); 3]);
-        key(&mut r, Key::Other, 48);
-        key(&mut r, Key::Other, 489);
-        key(&mut r, Key::Other, 404);
-        assert_eq!(
-            Reader::empty(dir.clone()).styles,
-            [Style {
-                face: Face(3),
-                size: 2
-            }; 3]
-        );
-        key(&mut r, Key::Other, 48);
-        key(&mut r, Key::Up, 0);
         key(&mut r, Key::Ok, 0);
-        assert_eq!(
-            Reader::empty(dir.clone()).styles.map(|s| s.face),
-            [Face(2), Face(3), Face(3)]
-        );
+        assert!(r.picker.is_none());
+        assert_eq!(r.thread.face, Face(3));
+        let restored = Reader::empty(dir.clone());
+        assert_eq!(restored.styles.map(|s| s.face), [Face(3); 3]);
+        assert_eq!(restored.styles.map(|s| s.size), [1, 3, 4]);
         for file in [
             "font-stories.json",
             "font-comments.json",

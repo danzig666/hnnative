@@ -4,7 +4,7 @@ Read Hacker News on an LG webOS TV. Browse stories on the left, follow the discu
 
 [Install with Homebrew Channel](#install-with-homebrew-channel) · [Download the ARM IPK](https://github.com/danzig666/hnnative/releases/download/v0.10.0/io.github.danzig666.hnnative_0.10.0_arm.ipk) · [Compare fonts](#compare-fonts) · [Remote controls](#controls)
 
-**New in [0.10.0](https://github.com/danzig666/hnnative/releases/tag/v0.10.0)** — Set a different font and size for each view, or press **0**, pick a font and press **Green** to use it everywhere.
+**Development build 0.11.0** — Press **0**, pick a font and press **OK**. One choice covers stories, comments and Reader Mode.
 
 | Story feed | Threaded discussion |
 | --- | --- |
@@ -14,20 +14,13 @@ Captured in the 0.8.0 Windows simulator at 1920 × 1080. Select a screenshot to 
 
 ## Reading fonts
 
-Press **0** or click **Font** to preview a typeface with the arrows, wheel or pointer. Keyboard users can also press **F**. Yellow and Blue adjust the preview size.
+Press **0** or click **Font**. Preview with the arrows, wheel or pointer. Press **OK** or click a family to save your choice everywhere. **Back** cancels. Keyboard users can also press **F**.
 
-| In the 0.10.0 picker | What gets saved |
-| --- | --- |
-| **Green** or **Font for all views** | Change the font for the story list, comments and Reader Mode. Each keeps its own size. |
-| **Green** after changing the preview size | Apply the preview font and size to all three views. The button reads **Font + size for all**. |
-| **OK** or click a family | Apply to the focused view only. |
-| **Back** | Cancel the preview. |
+![Reading font picker](docs/screenshots/fonts.png)
 
-![Previewing PT Serif at 114% with the option to apply it to all views](docs/screenshots/fonts.png)
+All 11 fonts work offline. Yellow and Blue adjust text size for the focused view. If your previous fonts differed, the app uses the story-list font and keeps all three sizes. Controls stay in Inter.
 
-Outside the picker, Yellow and Blue save the focused view’s size immediately. All 11 families work offline. The controls stay in Inter.
-
-Version 0.8.0 uses one shared setting. Version 0.9.0 introduced separate settings for each view. Version 0.10.0 imports your existing preferences.
+On the [0.10.0 release](https://github.com/danzig666/hnnative/releases/tag/v0.10.0), press **Green** in the picker to apply a font everywhere.
 
 ### Compare fonts
 
