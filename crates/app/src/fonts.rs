@@ -28,11 +28,12 @@ pub(super) struct Style {
 }
 
 impl Pane {
-    fn settings_file(self) -> &'static str {
+    const ALL: [Pane; 3] = [Pane::Stories, Pane::Comments, Pane::Article];
+    fn key(self) -> &'static str {
         match self {
-            Pane::Stories => "font-stories.json",
-            Pane::Comments => "font-comments.json",
-            Pane::Article => "font-reader.json",
+            Pane::Stories => "stories",
+            Pane::Comments => "comments",
+            Pane::Article => "reader",
         }
     }
     fn title(self) -> &'static str {
@@ -50,10 +51,18 @@ impl Style {
             face: Face::load(&dir.join("font-family")),
             size: read_size(&dir.join("font-size")),
         };
-        [Pane::Stories, Pane::Comments, Pane::Article].map(|pane| {
-            let Some(v) = std::fs::read(dir.join(pane.settings_file()))
+        let read = |path| {
+            std::fs::read(path)
                 .ok()
                 .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        };
+        let saved = read(dir.join("reading-styles.json"));
+        Pane::ALL.map(|pane| {
+            let Some(v) = saved
+                .as_ref()
+                .and_then(|v| v.get(pane.key()))
+                .cloned()
+                .or_else(|| read(dir.join(format!("font-{}.json", pane.key()))))
             else {
                 return legacy;
             };
@@ -110,7 +119,17 @@ impl Reader {
         };
         let mut choice = style.face;
         let mut accept = false;
+        let mut all = false;
         match *k {
+            InputKind::Key {
+                edge: Edge::Down,
+                sym,
+                wcode,
+                ..
+            } if matches!(wcode, 404 | 487) || matches!(sym, 115 | 0x4000003b) => {
+                all = true;
+                accept = true;
+            }
             InputKind::Key {
                 edge: Edge::Down,
                 sym,
@@ -157,16 +176,20 @@ impl Reader {
                     choice = Face(((y - 146.) / 75.) as usize);
                     accept = click;
                 } else if click && (875.0..975.).contains(&y) {
-                    if (1400.0..1590.).contains(&x) {
+                    if (1400.0..1530.).contains(&x) {
                         style = style.resized(-1);
                     }
-                    if (1590.0..1820.).contains(&x) {
+                    if (1530.0..1660.).contains(&x) {
                         style = style.resized(1);
                     }
-                    if (754.0..1074.).contains(&x) {
+                    if (754.0..1000.).contains(&x) {
                         accept = true
                     }
-                    if (1100.0..1400.).contains(&x) {
+                    if (1000.0..1400.).contains(&x) {
+                        all = true;
+                        accept = true;
+                    }
+                    if (1660.0..1848.).contains(&x) {
                         self.picker = None;
                         return true;
                     }
@@ -176,16 +199,33 @@ impl Reader {
         }
         style.face = choice;
         self.picker = Some(style);
-        if accept && self.save_style(style) {
+        if accept && self.save_style(style, all) {
             self.picker = None;
         }
         true
     }
-    pub(super) fn save_style(&mut self, style: Style) -> bool {
-        let pane = self.active_pane();
-        let data = serde_json::json!({"family":style.face.name(),"size":style.size});
+    pub(super) fn save_style(&mut self, style: Style, all: bool) -> bool {
+        let active = self.active_pane();
+        let mut next = self.styles;
+        if all {
+            let resized = style.size != self.style(active).size;
+            for entry in &mut next {
+                entry.face = style.face;
+                if resized {
+                    entry.size = style.size;
+                }
+            }
+        } else {
+            next[active as usize] = style;
+        }
+        // One atomic replacement prevents a failed write from changing only some views.
+        let mut data = serde_json::json!({});
+        for pane in Pane::ALL {
+            let entry = next[pane as usize];
+            data[pane.key()] = serde_json::json!({"family":entry.face.name(),"size":entry.size});
+        }
         if atomic_write(
-            &self.file.with_file_name(pane.settings_file()),
+            &self.file.with_file_name("reading-styles.json"),
             data.to_string().as_bytes(),
         )
         .is_err()
@@ -198,9 +238,12 @@ impl Reader {
         if crate::DATA_TEMPORARY.load(std::sync::atomic::Ordering::Relaxed) {
             self.warning = "Temporary storage only".into()
         }
-        let old = self.style(pane);
-        self.styles[pane as usize] = style;
-        if old != style {
+        for pane in Pane::ALL {
+            let style = next[pane as usize];
+            if self.style(pane) == style {
+                continue;
+            }
+            self.styles[pane as usize] = style;
             match pane {
                 Pane::Stories => {
                     self.titles.clear();
@@ -307,12 +350,20 @@ impl Reader {
                 "Could not save this font. Try again or press Back.",
             )
         }
-        rect(754., 884., 320., 76., 16., ORANGE);
-        label(795., 902., 28, DARK, true, "OK   Apply");
-        label(1110., 904., 26, WHITE, true, "Back   Cancel");
-        rect(1430., 913., 18., 18., 9., [1., 0.82, 0.23, 1.]);
-        label(1466., 902., 28, WHITE, true, "A−");
-        rect(1638., 913., 18., 18., 9., [0.31, 0.62, 1., 1.]);
-        label(1674., 902., 28, WHITE, true, "A+");
+        rect(754., 884., 232., 76., 16., ORANGE);
+        label(780., 902., 28, DARK, true, "OK   Apply");
+        rect(1006., 884., 380., 76., 16., [0.09, 0.22, 0.17, 1.]);
+        rect(1026., 913., 18., 18., 9., [0.25, 0.82, 0.53, 1.]);
+        let action = if style.size == self.style(pane).size {
+            "Font for all views"
+        } else {
+            "Font + size for all"
+        };
+        label(1060., 903., 26, WHITE, true, action);
+        rect(1420., 913., 18., 18., 9., [1., 0.82, 0.23, 1.]);
+        label(1450., 902., 28, WHITE, true, "A−");
+        rect(1540., 913., 18., 18., 9., [0.31, 0.62, 1., 1.]);
+        label(1570., 902., 28, WHITE, true, "A+");
+        label(1700., 904., 26, DIM, true, "Back");
     }
 }

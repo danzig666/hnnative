@@ -14,13 +14,20 @@ Captured in the 0.8.0 Windows simulator at 1920 × 1080. Select a screenshot to 
 
 ## Reading fonts
 
-Press **0** or click **Font** in the footer of the feed or Reader Mode. Use the arrows, wheel or pointer to preview the current headline and a sample paragraph at your reading size. Press **OK** or click a family to save it. **Back** cancels. Keyboard users can also press **F**.
+Press **0** or click **Font** to preview a typeface with the arrows, wheel or pointer. Keyboard users can also press **F**. Yellow and Blue adjust the preview size.
 
-![Previewing PT Serif at 114%](docs/screenshots/fonts.png)
+| In the 0.10.0 picker | What gets saved |
+| --- | --- |
+| **Green** or **Font for all views** | Change the font for the story list, comments and Reader Mode. Each keeps its own size. |
+| **Green** after changing the preview size | Apply the preview font and size to all three views. The button reads **Font + size for all**. |
+| **OK** or click a family | Apply to the focused view only. |
+| **Back** | Cancel the preview. |
 
-**In 0.9.0**, the story list, comments and Reader Mode each remember their own font and size. Focus a pane with Left or Right, or open an article. Press **0** to change that view. In the picker, use Yellow and Blue to preview a size, then **OK** to save both choices or **Back** to cancel. Outside the picker, Yellow and Blue save the focused view’s size immediately. Upgrading starts all three views with your previous settings.
+![Previewing PT Serif at 114% with the option to apply it to all views](docs/screenshots/fonts.png)
 
-In 0.8.0 the three views share one setting. The controls stay in Inter. Font size and family are stored separately on the TV. All 11 families work offline.
+Outside the picker, Yellow and Blue save the focused view’s size immediately. All 11 families work offline. The controls stay in Inter.
+
+Version 0.8.0 uses one shared setting. Version 0.9.0 introduced separate settings for each view. The 0.10.0 development build imports your existing preferences.
 
 ### Compare fonts
 

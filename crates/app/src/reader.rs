@@ -398,7 +398,7 @@ impl Reader {
     }
     fn resize(&mut self, delta: isize) {
         let style = self.style(self.active_pane()).resized(delta);
-        self.save_style(style);
+        self.save_style(style, false);
     }
     fn select(&mut self, tab: usize) {
         self.tab = tab;
@@ -1370,7 +1370,7 @@ mod tests {
     fn font_preview_cancel_save_and_recover() {
         let dir = std::env::temp_dir().join(format!("hn-font-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("font-stories.json");
+        let file = dir.join("reading-styles.json");
         let mut r = Reader::empty(dir.clone());
         assert!(text::FAMILIES.len() >= 11);
         key(&mut r, Key::Other, 48);
@@ -1453,14 +1453,55 @@ mod tests {
                 }
             ]
         );
-        for name in [
-            "font-family",
-            "font-size",
+        for name in ["font-family", "font-size", "reading-styles.json"] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap()
+    }
+    #[test]
+    fn green_applies_across_views_and_preserves_sizes_unless_resized() {
+        let dir = std::env::temp_dir().join(format!("hn-all-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for (name, size) in [("stories", 1), ("comments", 3), ("reader", 4)] {
+            std::fs::write(
+                dir.join(format!("font-{name}.json")),
+                serde_json::json!({"family":"Lato","size":size}).to_string(),
+            )
+            .unwrap();
+        }
+        let mut r = Reader::empty(dir.clone());
+        r.focus = Focus::Comments;
+        key(&mut r, Key::Other, 48);
+        key(&mut r, Key::Down, 0);
+        key(&mut r, Key::Other, 487);
+        assert!(r.picker.is_none());
+        let mut r = Reader::empty(dir.clone());
+        assert_eq!(r.styles.map(|s| s.size), [1, 3, 4]);
+        assert_eq!(r.styles.map(|s| s.face), [Face(3); 3]);
+        key(&mut r, Key::Other, 48);
+        key(&mut r, Key::Other, 489);
+        key(&mut r, Key::Other, 404);
+        assert_eq!(
+            Reader::empty(dir.clone()).styles,
+            [Style {
+                face: Face(3),
+                size: 2
+            }; 3]
+        );
+        key(&mut r, Key::Other, 48);
+        key(&mut r, Key::Up, 0);
+        key(&mut r, Key::Ok, 0);
+        assert_eq!(
+            Reader::empty(dir.clone()).styles.map(|s| s.face),
+            [Face(2), Face(3), Face(3)]
+        );
+        for file in [
             "font-stories.json",
             "font-comments.json",
             "font-reader.json",
+            "reading-styles.json",
         ] {
-            std::fs::remove_file(dir.join(name)).unwrap();
+            std::fs::remove_file(dir.join(file)).unwrap();
         }
         std::fs::remove_dir(dir).unwrap()
     }
@@ -1487,7 +1528,7 @@ mod tests {
         std::fs::write(dir.join("font-size"), "999").unwrap();
         assert_eq!(read_size(&dir.join("font-size")), DEFAULT);
         std::fs::remove_file(dir.join("font-size")).unwrap();
-        std::fs::remove_file(dir.join("font-stories.json")).unwrap();
+        std::fs::remove_file(dir.join("reading-styles.json")).unwrap();
         std::fs::remove_dir(dir).unwrap()
     }
 }
