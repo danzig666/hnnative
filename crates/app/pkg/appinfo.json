@@ -1,6 +1,6 @@
 {
   "id": "io.github.danzig666.hnnative",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "vendor": "danzig666",
   "type": "native",
   "main": "hnnative",

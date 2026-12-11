@@ -245,7 +245,7 @@ impl Reader {
     pub(super) fn draw_fonts(&self, style: Style) {
         let choice = style.face;
         let pane = self.active_pane();
-        label(84., 55., 43, WHITE, true, "Reading font");
+        label(84., 55., 43, TEXT_GREY, true, "Reading font");
         label(
             555.,
             73.,
@@ -265,7 +265,7 @@ impl Reader {
                 103.,
                 y + 13.,
                 32,
-                if choice == face { ORANGE } else { WHITE },
+                if choice == face { ORANGE } else { TEXT_GREY },
                 false,
                 name,
             );
@@ -284,7 +284,7 @@ impl Reader {
             true,
             &format!("PREVIEW     /     {}%", pct),
         );
-        choice.label(758., 158., 46, WHITE, true, choice.name());
+        choice.label(758., 158., 46, TEXT_GREY, true, choice.name());
         choice.label(1650., 106., 78, ORANGE, false, "Aa");
         rect(758., 248., 1032., 2., 1., [0.22, 0.24, 0.28, 1.]);
         let title = self
@@ -302,13 +302,13 @@ impl Reader {
             } else {
                 line.clone()
             };
-            choice.label(758., y, font, WHITE, true, &line);
+            choice.label(758., y, font, TEXT_GREY, true, &line);
             y += lh;
         }
         y += 30.;
         let sample = "A quiet evening, a good story and a few minutes to read. Which letters are easiest to tell apart from the couch?";
         for line in choice.wrap(sample, 1026., font, false).iter().take(4) {
-            choice.label(758., y, font, WHITE, false, line);
+            choice.label(758., y, font, TEXT_GREY, false, line);
             y += lh;
         }
         choice.label(
@@ -341,9 +341,9 @@ impl Reader {
         rect(754., 884., 320., 76., 16., ORANGE);
         label(795., 902., 28, DARK, true, "OK   Use font");
         rect(1420., 913., 18., 18., 9., [1., 0.82, 0.23, 1.]);
-        label(1450., 902., 28, WHITE, true, "A−");
+        label(1450., 902., 28, TEXT_GREY, true, "A−");
         rect(1540., 913., 18., 18., 9., [0.31, 0.62, 1., 1.]);
-        label(1570., 902., 28, WHITE, true, "A+");
+        label(1570., 902., 28, TEXT_GREY, true, "A+");
         label(1700., 904., 26, DIM, true, "Back");
     }
 }

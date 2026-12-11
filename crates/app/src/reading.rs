@@ -171,7 +171,7 @@ impl PageView {
                 34.,
                 402.,
                 42,
-                WHITE,
+                TEXT_GREY,
                 true,
                 if wait {
                     "Finding the story…"
@@ -244,7 +244,7 @@ impl PageView {
                     (54., [0.62, 0.87, 0.81, 1.])
                 }
                 Kind::Heading if *b != 0 => (34., ORANGE),
-                _ => (34., WHITE),
+                _ => (34., TEXT_GREY),
             };
             self.face.label(x, y, size, color, *k == Kind::Heading, s);
         }
@@ -269,7 +269,7 @@ impl PageView {
             true,
             &format!("0   Font    {}%", (font * 100 + 14) / 29),
         );
-        label(1190., 1031., 24, WHITE, true, "OK  QR");
+        label(1190., 1031., 24, TEXT_GREY, true, "OK  QR");
         label(1440., 1031., 24, [1., 0.82, 0.23, 1.], true, "A−");
         label(1540., 1031., 24, [0.31, 0.62, 1., 1.], true, "A+");
         label(1810., 1031., 24, DIM, false, "Back");
@@ -365,7 +365,7 @@ impl Reading {
         };
         if let Some(i) = self.links {
             let links = &p.article.as_ref().unwrap().links;
-            label(34., 17., 36, WHITE, true, "Links in this story");
+            label(34., 17., 36, TEXT_GREY, true, "Links in this story");
             let top = i.saturating_sub(8);
             for (j, (title, url)) in links.iter().enumerate().skip(top).take(9) {
                 let y = 82. + (j - top) as f32 * 102.;
@@ -376,7 +376,7 @@ impl Reading {
                     34.,
                     y + 10.,
                     31,
-                    if i == j { ORANGE } else { WHITE },
+                    if i == j { ORANGE } else { TEXT_GREY },
                     true,
                     &short(title, 1840., 31, true),
                 );

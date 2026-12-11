@@ -16,8 +16,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 type Ink = [f32; 4];
-const WHITE: Ink = [0.97, 0.97, 0.96, 1.];
-const DIM: Ink = [0.66, 0.71, 0.78, 1.];
+const TEXT_GREY: Ink = [0.71, 0.71, 0.70, 1.];
+const DIM: Ink = [0.54, 0.58, 0.63, 1.];
 const ORANGE: Ink = [1., 0.49, 0.19, 1.];
 const PANEL: Ink = [0.092, 0.111, 0.146, 1.];
 const DARK: Ink = [0.05, 0.06, 0.08, 1.];
@@ -897,8 +897,8 @@ impl Reader {
             return;
         }
         rect(16., 10., 54., 54., 12., ORANGE);
-        label(29., 13., 37, WHITE, true, "H");
-        label(84., 12., 38, WHITE, true, "hnnative");
+        label(29., 13., 37, DARK, true, "H");
+        label(84., 12., 38, TEXT_GREY, true, "hnnative");
         for (i, name) in FEEDS.iter().enumerate() {
             let x = 437. + 209. * i as f32;
             let active = self.tab == i;
@@ -910,7 +910,7 @@ impl Reader {
                     166.,
                     54.,
                     27.,
-                    if focus { WHITE } else { ORANGE },
+                    if focus { TEXT_GREY } else { ORANGE },
                 )
             }
             label(
@@ -994,7 +994,7 @@ impl Reader {
                 let l = line;
                 stories
                     .face
-                    .label(37., start + j as f32 * dy, font, WHITE, true, &l)
+                    .label(37., start + j as f32 * dy, font, TEXT_GREY, true, &l)
             }
             let saved = self.saved.iter().any(|v| v.id == s.id);
             let info = format!(
@@ -1119,7 +1119,7 @@ impl Reader {
                         &caption,
                     );
                 } else {
-                    thread.face.label(x, y, font, WHITE, false, l)
+                    thread.face.label(x, y, font, TEXT_GREY, false, l)
                 }
                 n += 1;
             }
@@ -1158,7 +1158,7 @@ impl Reader {
             (711., [0.31, 0.62, 1., 1.], "A+"),
         ] {
             rect(x, 1039., 17., 17., 9., c);
-            label(x + 32., 1030., 26, WHITE, true, s)
+            label(x + 32., 1030., 26, TEXT_GREY, true, s)
         }
         let pct = format!("{}%", self.style(self.active_pane()).percent());
         label(606., 1033., 23, DIM, false, &pct);
@@ -1166,7 +1166,7 @@ impl Reader {
             863.,
             1030.,
             26,
-            WHITE,
+            TEXT_GREY,
             true,
             if matches!(self.focus, Focus::Tabs(_)) {
                 "OK   Select"
@@ -1204,7 +1204,7 @@ impl Reader {
                 960. - width(&domain, 31, true) / 2.,
                 249.,
                 31,
-                WHITE,
+                TEXT_GREY,
                 true,
                 &domain,
             );
@@ -1213,7 +1213,7 @@ impl Reader {
             let size = scale * (n + 8) as f32;
             let x = (960. - size / 2.).floor();
             let y = (535. - size / 2.).floor();
-            rect(x, y, size, size, 0., [0.85, 0.86, 0.88, 1.]);
+            rect(x, y, size, size, 0., TEXT_GREY);
             for j in 0..n {
                 let mut i = 0;
                 while i < n {

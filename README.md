@@ -4,13 +4,13 @@ Read Hacker News on an LG webOS TV. Browse stories on the left, follow the discu
 
 [Install with Homebrew Channel](#install-with-homebrew-channel) · [Download the ARM IPK](https://github.com/danzig666/hnnative/releases/download/v0.10.0/io.github.danzig666.hnnative_0.10.0_arm.ipk) · [Compare fonts](#compare-fonts) · [Remote controls](#controls)
 
-**Development build 0.11.0** — Press **0**, pick a font and press **OK**. One choice covers stories, comments and Reader Mode.
+**Development build 0.11.1** — Press **0**, pick a font and press **OK**. One choice covers stories, comments and Reader Mode. Text and controls use softer greys for OLED screens.
 
 | Story feed | Threaded discussion |
 | --- | --- |
 | [![Top stories and automatic discussion preview](docs/screenshots/feed.png)](docs/screenshots/feed.png) | [![Jumping to another top-level comment](docs/screenshots/thread.png)](docs/screenshots/thread.png) |
 
-Captured in the 0.8.0 Windows simulator at 1920 × 1080. Select a screenshot to see it full size.
+Captured in the 0.11.1 Windows simulator at 1920 × 1080. Select a screenshot to see it full size.
 
 ## Reading fonts
 
