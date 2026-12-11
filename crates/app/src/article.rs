@@ -292,16 +292,18 @@ fn hn_id(url: &Url) -> Option<u64> {
         .filter(|id| *id > 0)
 }
 
-fn add_link(links: &mut Vec<(String, String)>, label: &str, raw: &str) {
-    let Ok(url) = checked(raw) else { return };
-    let Some(host) = url.host_str() else { return };
+fn add_link(links: &mut Vec<(String, String)>, label: &str, raw: &str) -> bool {
+    let Ok(url) = checked(raw) else { return false };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
     let host = host.trim_matches(['[', ']']).trim_end_matches('.');
     if host == "localhost"
         || host.ends_with(".localhost")
         || host.ends_with(".local")
         || host.parse::<IpAddr>().is_ok_and(|ip| !public(ip))
     {
-        return;
+        return false;
     }
     if matches!(
         url.path()
@@ -312,7 +314,7 @@ fn add_link(links: &mut Vec<(String, String)>, label: &str, raw: &str) {
             .as_str(),
         "pdf" | "gif" | "jpg" | "jpeg" | "png" | "webp" | "mp4" | "mp3" | "zip" | "svg"
     ) {
-        return;
+        return false;
     }
     let target = hn_id(&url)
         .map(|id| format!("https://news.ycombinator.com/item?id={id}"))
@@ -325,17 +327,29 @@ fn add_link(links: &mut Vec<(String, String)>, label: &str, raw: &str) {
         };
         links.push((name, target))
     }
+    true
 }
 
 // Use the href, since HN often shortens the visible URL. Only scan bare
 // addresses outside anchors, so a truncated label never becomes a second link.
-pub(crate) fn comment_links(html: &str) -> Vec<(String, String)> {
-    fn visit(n: NodeRef<'_>, depth: usize, links: &mut Vec<(String, String)>) {
-        if depth > 80 || links.len() >= 100 {
+pub(crate) fn comment_text(html: &str) -> (String, crate::news::CommentLinks) {
+    use crate::news::CommentLinks;
+    fn append(body: &mut String, text: &str) -> usize {
+        if !body.is_empty() && !text.is_empty() {
+            body.push(' ')
+        }
+        let start = body.len();
+        body.push_str(text);
+        start
+    }
+    fn visit(n: NodeRef<'_>, depth: usize, body: &mut String, links: &mut CommentLinks) {
+        if depth > 80 {
+            append(body, &clean(&n.text()));
             return;
         }
         if n.is_text() {
             for word in n.text().split_whitespace() {
+                let start = append(body, word);
                 let mut raw = word
                     .trim_start_matches(['(', '[', '<', '"', '\''])
                     .trim_end_matches(['.', ',', ';', ':', '!', '>', ']', '"', '\'']);
@@ -350,9 +364,9 @@ pub(crate) fn comment_links(html: &str) -> Vec<(String, String)> {
                     .saturating_sub(raw.matches('(').count());
                 let trailing = raw.len() - raw.trim_end_matches(')').len();
                 raw = &raw[..raw.len() - extra.min(trailing)];
-                add_link(links, raw, raw);
-                if links.len() >= 100 {
-                    break;
+                if links.targets.len() < 100 && add_link(&mut links.targets, raw, raw) {
+                    let offset = start + word.find(raw).unwrap();
+                    links.spans.push(offset..offset + raw.len());
                 }
             }
             return;
@@ -362,13 +376,20 @@ pub(crate) fn comment_links(html: &str) -> Vec<(String, String)> {
             "script" | "style" => return,
             "a" => {
                 if let Some(href) = n.attr("href") {
+                    let label = clean(&n.text());
+                    let start = append(body, &label);
                     let href = href.trim();
                     if !href.is_empty() && !href.starts_with('#') {
                         if let Ok(url) = Url::parse("https://news.ycombinator.com/")
                             .unwrap()
                             .join(href)
                         {
-                            add_link(links, &clean(&n.text()), url.as_str());
+                            if !label.is_empty()
+                                && links.targets.len() < 100
+                                && add_link(&mut links.targets, &label, url.as_str())
+                            {
+                                links.spans.push(start..body.len());
+                            }
                         }
                     }
                     return;
@@ -377,14 +398,21 @@ pub(crate) fn comment_links(html: &str) -> Vec<(String, String)> {
             _ => (),
         }
         for child in n.children_it(false) {
-            visit(child, depth + 1, links)
+            visit(child, depth + 1, body, links)
         }
     }
-    let mut links = vec![];
+    let mut links = CommentLinks::default();
+    let mut body = String::new();
     if html.contains("://") || html.contains("<a") || html.contains("<A") {
-        visit(Document::from(html).root(), 0, &mut links);
+        visit(Document::from(html).root(), 0, &mut body, &mut links);
+    } else {
+        body = crate::news::plain(html)
     }
-    links
+    (body, links)
+}
+
+fn comment_links(html: &str) -> Vec<(String, String)> {
+    comment_text(html).1.targets
 }
 
 fn hn_page(id: u64) -> Result<Article> {
@@ -411,7 +439,7 @@ fn hn_page(id: u64) -> Result<Article> {
     if !s.text.is_empty() {
         parts.push((Kind::Body, news::plain(&s.text)));
         for (name, url) in comment_links(&s.text) {
-            add_link(&mut links, &name, &url)
+            add_link(&mut links, &name, &url);
         }
     }
     if !s.kids.is_empty() {
@@ -427,11 +455,11 @@ fn hn_page(id: u64) -> Result<Article> {
                         },
                     ));
                     parts.push((Kind::Body, body));
-                    for (label, url) in urls {
+                    for (label, url) in urls.targets {
                         if links.len() >= 100 {
                             break;
                         }
-                        add_link(&mut links, &format!("{name} · {label}"), &url)
+                        add_link(&mut links, &format!("{name} · {label}"), &url);
                     }
                 }
             }
@@ -478,6 +506,20 @@ mod tests {
         assert!(links[1].1.ends_with("id=8863"));
         assert!(links[2].1.ends_with("id=9224"));
         assert_eq!(links[3].1, "https://example.org/Foo_(bar)");
+    }
+    #[test]
+    fn highlight_only_followable_occurrences() {
+        let (text,links)=comment_text("same <a href='/item?id=123'>same</a> <a href='javascript:x'>ignore</a> <a href='/item?id=123'>rép&amp;ly</a> (https://example.org/).");
+        assert_eq!(links.targets.len(), 2);
+        assert_eq!(links.spans[0].start, 5);
+        assert_eq!(
+            links
+                .spans
+                .iter()
+                .map(|r| &text[r.clone()])
+                .collect::<Vec<_>>(),
+            ["same", "rép&ly", "https://example.org/"]
+        );
     }
     #[test]
     fn ignore_unreadable_links() {

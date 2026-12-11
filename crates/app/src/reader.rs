@@ -156,12 +156,39 @@ fn receive<T>(job: &mut Job<T>) -> Option<anyhow::Result<T>> {
 // Wrap only the visible portion of large threads as the reader moves.
 struct Block {
     comment: Comment,
+    highlights: Vec<(usize, std::ops::Range<usize>)>,
     lines: Vec<String>,
+}
+// Wrap preserves bytes within each line, dropping spaces only at word breaks.
+fn line_links(
+    lines: &[String],
+    body: &str,
+    spans: &[std::ops::Range<usize>],
+) -> Vec<(usize, std::ops::Range<usize>)> {
+    let mut result = vec![];
+    let mut start = 0;
+    for (row, line) in lines.iter().enumerate() {
+        if body.as_bytes().get(start) == Some(&b' ') {
+            start += 1
+        }
+        let end = start + line.len();
+        for r in spans.iter().take_while(|r| r.start < end) {
+            if r.end > start {
+                result.push((
+                    row + 1,
+                    r.start.saturating_sub(start)..r.end.min(end) - start,
+                ))
+            }
+        }
+        start = end;
+    }
+    result
 }
 impl Block {
     fn new(comment: Comment) -> Self {
         Self {
             comment,
+            highlights: vec![],
             lines: vec![],
         }
     }
@@ -173,6 +200,44 @@ impl Block {
         let w = 990. - (*depth).min(6) as f32 * 23.;
         self.lines.push(short(name, w, font - 2, true));
         self.lines.extend(face.wrap(body, w, font, false));
+        if !self.comment.3.spans.is_empty() {
+            self.highlights = line_links(&self.lines[1..], body, &self.comment.3.spans);
+        }
+    }
+
+    fn draw_line(&self, face: Face, row: usize, x: f32, y: f32, font: i32) {
+        const LINK: Ink = [0.42, 0.74, 0.91, 1.];
+        let line = &self.lines[row];
+        let mut pos = 0;
+        for (_, span) in self.highlights.iter().filter(|(i, _)| *i == row) {
+            if pos < span.start {
+                face.label(
+                    x + face.width(&line[..pos], font, false),
+                    y,
+                    font,
+                    TEXT_GREY,
+                    false,
+                    &line[pos..span.start],
+                );
+            }
+            face.label(
+                x + face.width(&line[..span.start], font, false),
+                y,
+                font,
+                LINK,
+                false,
+                &line[span.clone()],
+            );
+            pos = span.end;
+        }
+        if pos < line.len() {
+            let dx = if pos == 0 {
+                0.
+            } else {
+                face.width(&line[..pos], font, false)
+            };
+            face.label(x + dx, y, font, TEXT_GREY, false, &line[pos..]);
+        }
     }
 }
 #[derive(Default)]
@@ -1132,7 +1197,7 @@ impl Reader {
                 if needs_title {
                     thread.blocks.insert(
                         0,
-                        Block::new(Comment(0, s.domain(), s.title.clone(), vec![])),
+                        Block::new(Comment(0, s.domain(), s.title.clone(), Default::default())),
                     );
                     if thread.blocks.len() > 1 {
                         thread.selected += 1;
@@ -1224,7 +1289,7 @@ impl Reader {
                     } else {
                         l.to_owned()
                     };
-                    match b.comment.3.len() {
+                    match b.comment.3.targets.len() {
                         0 => (),
                         1 => caption.push_str("  ·  1 link"),
                         count => caption.push_str(&format!("  ·  {count} links")),
@@ -1245,7 +1310,7 @@ impl Reader {
                         &caption,
                     );
                 } else {
-                    thread.face.label(x, y, font, TEXT_GREY, false, l)
+                    b.draw_line(thread.face, j, x, y, font)
                 }
                 n += 1;
             }
@@ -1390,6 +1455,20 @@ mod tests {
         })
     }
     #[test]
+    fn link_highlights_survive_wrap_and_reflow() {
+        let body = "a café linklong z";
+        let spans = vec![2..16];
+        let lines = ["a café", "link", "long z"].map(String::from);
+        assert_eq!(
+            line_links(&lines, body, &spans),
+            vec![(1, 2..7), (2, 0..4), (3, 0..4)]
+        );
+        assert_eq!(
+            line_links(&[body.to_owned()], body, &spans),
+            vec![(1, 2..16)]
+        );
+    }
+    #[test]
     fn links_follow_the_highlight_and_back_keeps_position() {
         let mut r = Reader::empty(std::env::temp_dir().join("hnnative-test-empty"));
         r.list.push(Story::default());
@@ -1452,7 +1531,8 @@ mod tests {
         assert!(r.story_shift.0 > 0. && r.story_shift.0 < 1.);
         let before = r.story_shift.0;
         r.thread.blocks.push(Block {
-            comment: Comment(0, "user".into(), "body".into(), vec![]),
+            comment: Comment(0, "user".into(), "body".into(), Default::default()),
+            highlights: vec![],
             lines: vec![String::new(); 50],
         });
         assert!(r.glide(Pane::Comments, 0.02));
@@ -1483,7 +1563,8 @@ mod tests {
         assert_eq!(r.scroll_motion.offset, 0.);
         r.thread.blocks = (0..15)
             .map(|_| Block {
-                comment: Comment(0, "user".into(), "body".into(), vec![]),
+                comment: Comment(0, "user".into(), "body".into(), Default::default()),
+                highlights: vec![],
                 lines: vec![String::new(); 2],
             })
             .collect();
@@ -1514,7 +1595,8 @@ mod tests {
         let mut t = Thread::default();
         for (depth, len) in [(0, 2), (1, 3), (2, 25), (0, 2)] {
             t.blocks.push(Block {
-                comment: Comment(depth, "user".into(), "body".into(), vec![]),
+                comment: Comment(depth, "user".into(), "body".into(), Default::default()),
+                highlights: vec![],
                 lines: vec![String::new(); len],
             });
         }
@@ -1551,7 +1633,7 @@ mod tests {
                 depth,
                 "user".into(),
                 "reply".into(),
-                vec![],
+                Default::default(),
             )))
         }
         key(&mut r, Key::Right, 0);

@@ -64,15 +64,16 @@ struct Node {
     text: Option<String>,
     children: Vec<Node>,
 }
-pub struct Comment(pub usize, pub String, pub String, pub Vec<(String, String)>);
+#[derive(Default)]
+pub struct CommentLinks {
+    pub targets: Vec<(String, String)>,
+    pub spans: Vec<std::ops::Range<usize>>,
+}
+pub struct Comment(pub usize, pub String, pub String, pub CommentLinks);
 impl Comment {
     pub fn from_html(depth: usize, name: String, html: &str) -> Self {
-        Self(
-            depth,
-            name,
-            plain(html),
-            crate::article::comment_links(html),
-        )
+        let (body, links) = crate::article::comment_text(html);
+        Self(depth, name, body, links)
     }
 }
 fn flatten(node: Node, depth: usize, out: &mut Vec<Comment>) {
@@ -148,7 +149,7 @@ pub fn discussion(c: &Client, s: &Story) -> Result<Vec<Comment>> {
         }
     }
     if !out.is_empty() {
-        out.insert(0,Comment(0,"Live preview".into(),"Showing up to 24 top-level replies from Hacker News. Refresh later for the full thread.".into(), vec![]))
+        out.insert(0,Comment(0,"Live preview".into(),"Showing up to 24 top-level replies from Hacker News. Refresh later for the full thread.".into(), Default::default()))
     }
     Ok(out)
 }

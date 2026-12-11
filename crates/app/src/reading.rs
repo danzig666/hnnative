@@ -422,7 +422,7 @@ impl Reader {
     pub(super) fn selected_links(&self) -> &[(String, String)] {
         if self.focus == Focus::Comments {
             if let Some(block) = self.thread.blocks.get(self.thread.selected) {
-                return &block.comment.3;
+                return &block.comment.3.targets;
             }
         }
         &[]
